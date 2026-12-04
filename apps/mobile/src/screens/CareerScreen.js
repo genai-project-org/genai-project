@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   View,
   Text,
@@ -12,12 +12,19 @@ import {
   IndianRupee,
   GraduationCap,
   ExternalLink,
+  Users,
+  MessagesSquare,
+  ChevronRight,
 } from "lucide-react-native";
 import api from "../api";
 import ScreenHeader from "../components/ScreenHeader";
 import { Card, Button, Input, Label } from "../components/UI";
 import { colors, spacing, fontSize, radii } from "../theme";
+import Markdown from "react-native-markdown-display";
 import ReportButton from "../components/ReportButton";
+import { mdStyles } from "../components/Extras";
+import { PipelineContent } from "./CareerPipelineScreen";
+import { errorDetail, isOutOfCredits } from "../apiError";
 
 export default function CareerScreen({ navigation }) {
   const [tab, setTab] = useState("jobs");
@@ -47,20 +54,115 @@ export default function CareerScreen({ navigation }) {
           active={tab === "path"}
           onPress={() => setTab("path")}
         />
+        <TabBtn
+          label="Pipeline"
+          Icon={Users}
+          active={tab === "pipeline"}
+          onPress={() => setTab("pipeline")}
+          testID="career-tab-pipeline"
+        />
       </View>
       <ScrollView
         contentContainerStyle={{ padding: spacing.md, gap: spacing.md }}
+        keyboardShouldPersistTaps="handled"
       >
-        {tab === "jobs" ? <Jobs /> : <Path />}
+        {tab === "jobs" ? <Jobs /> : null}
+        {tab === "path" ? <Path /> : null}
+        {tab === "pipeline" ? <PipelineContent navigation={navigation} /> : null}
+        <RecentMockInterviews navigation={navigation} />
       </ScrollView>
     </View>
   );
 }
 
-function TabBtn({ label, Icon, active, onPress }) {
+const INTERVIEW_ACTIVE = ["created", "technical_in_progress", "behavioral_in_progress"];
+const INTERVIEW_STATUS_LABEL = {
+  created: "Starting",
+  technical_in_progress: "Technical round",
+  behavioral_in_progress: "Behavioral round",
+  completed: "Completed",
+  terminated_violations: "Ended (proctoring)",
+  terminated_error: "Ended (error)",
+  abandoned: "Abandoned",
+  expired: "Expired",
+};
+
+// Same strip the web Career page ends with: the last few mock interviews,
+// each opening its live session or its report.
+function RecentMockInterviews({ navigation }) {
+  const [sessions, setSessions] = useState([]);
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .get("/interview/sessions", { params: { limit: 3 } })
+      .then((r) => {
+        const items = r?.data?.items;
+        if (alive && Array.isArray(items)) setSessions(items.filter((s) => s && s.id != null));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  if (sessions.length === 0) return null;
+
+  const open = (s) =>
+    navigation.navigate("Mock Interviews", {
+      screen: INTERVIEW_ACTIVE.includes(s.status) ? "InterviewSession" : "InterviewReport",
+      params: { sessionId: s.id },
+    });
+
+  return (
+    <Card testID="career-recent-interviews">
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 8 }}>
+        <MessagesSquare color={colors.primary} size={15} />
+        <Text style={{ color: colors.text, fontSize: fontSize.sm, fontWeight: "600", flex: 1 }}>
+          Recent Mock Interviews
+        </Text>
+        <TouchableOpacity onPress={() => navigation.navigate("Mock Interviews")}>
+          <Text style={{ color: colors.primary, fontSize: fontSize.xs }}>View all</Text>
+        </TouchableOpacity>
+      </View>
+      {sessions.map((s, i) => {
+        const date = new Date(s.created_at);
+        return (
+          <TouchableOpacity
+            key={s.id}
+            onPress={() => open(s)}
+            testID={`career-recent-interview-${s.id}`}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 8,
+              paddingVertical: 10,
+              borderTopWidth: i === 0 ? 0 : 1,
+              borderColor: colors.border,
+            }}
+          >
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: colors.text, fontSize: fontSize.sm }} numberOfLines={1}>
+                {typeof s.topic === "string" ? s.topic.replace(/_/g, " ") : "Interview"}
+              </Text>
+              <Text style={{ color: colors.textDim, fontSize: fontSize.xs }}>
+                {INTERVIEW_STATUS_LABEL[s.status] || String(s.status || "")}
+                {Number.isNaN(date.getTime()) ? "" : ` · ${date.toLocaleDateString()}`}
+              </Text>
+            </View>
+            <ChevronRight color={colors.textDim} size={16} />
+          </TouchableOpacity>
+        );
+      })}
+    </Card>
+  );
+}
+
+function TabBtn({ label, Icon, active, onPress, testID }) {
   return (
     <TouchableOpacity
       onPress={onPress}
+      testID={testID}
       style={{
         flex: 1,
         flexDirection: "row",
@@ -76,10 +178,13 @@ function TabBtn({ label, Icon, active, onPress }) {
     >
       <Icon color={active ? colors.primary : colors.textMuted} size={14} />
       <Text
+        numberOfLines={1}
+        adjustsFontSizeToFit
         style={{
           color: active ? colors.primary : colors.textMuted,
           fontSize: fontSize.sm,
           fontWeight: "500",
+          flexShrink: 1,
         }}
       >
         {label}
@@ -93,17 +198,28 @@ function Jobs() {
   const [loc, setLoc] = useState("Bengaluru");
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [source, setSource] = useState("");
+  const [searched, setSearched] = useState(false);
+  const [error, setError] = useState("");
 
   const run = async () => {
+    if (!query.trim()) {
+      setError("Enter a role or skill");
+      return;
+    }
     setLoading(true);
+    setError("");
     try {
       const { data } = await api.post("/career/jobs", {
         query,
         location: loc,
         page: 1,
       });
-      setItems(data.results || []);
-    } catch {
+      setItems(Array.isArray(data?.results) ? data.results : []);
+      setSource(data?.source || "");
+      setSearched(true);
+    } catch (e) {
+      if (!isOutOfCredits(e)) setError(errorDetail(e, "Search failed"));
     } finally {
       setLoading(false);
     }
@@ -127,9 +243,24 @@ function Jobs() {
           testID="career-jobs-search-btn"
         />
       </Card>
-      {items.map((j) => (
+      {error ? (
+        <Text style={{ color: colors.destructive, fontSize: fontSize.sm }} testID="career-jobs-error">
+          {error}
+        </Text>
+      ) : null}
+      {source === "mock" ? (
+        <Text style={{ color: colors.warning, fontSize: fontSize.xs }}>
+          Showing sample listings. Live listings are not configured on this server yet.
+        </Text>
+      ) : null}
+      {!loading && !error && items.length === 0 ? (
+        <Text style={{ color: colors.textMuted, fontSize: fontSize.sm, textAlign: "center", paddingVertical: 16 }}>
+          {searched ? "No jobs found. Try a different role or city." : "Search to see jobs."}
+        </Text>
+      ) : null}
+      {items.map((j, idx) => (
         <TouchableOpacity
-          key={j.id}
+          key={j?.id ?? idx}
           onPress={() => j.url && Linking.openURL(j.url)}
         >
           <Card>
@@ -214,13 +345,11 @@ function Path() {
         skills: skillsArr,
       });
 
-      console.log("Career Response:", response.data);
-
       const data = response.data;
       setOut(data.roadmap_markdown);
       setMeta({ cached: data.cached, credits: data.credits_used });
     } catch (e) {
-      setOut("Failed: " + (e.response?.data?.detail || "error"));
+      setOut(isOutOfCredits(e) ? "" : "Failed: " + errorDetail(e, "error"));
     } finally {
       setLoading(false);
     }
@@ -261,15 +390,7 @@ function Path() {
       ) : null}
       {out ? (
         <Card>
-          <Text
-            style={{
-              color: colors.text,
-              fontSize: fontSize.sm,
-              lineHeight: 20,
-            }}
-          >
-            {out}
-          </Text>
+          <Markdown style={mdStyles}>{String(out)}</Markdown>
           <ReportButton contentType="career" contentPreview={out} />
         </Card>
       ) : null}
