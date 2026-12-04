@@ -2,7 +2,7 @@ export default {
   expo: {
     name: "IEMA.ai",
     slug: "iema-ai",
-    version: "3.1.0",
+    version: "3.2.0",
     orientation: "portrait",
     icon: "./assets/logo.png",
     userInterfaceStyle: "automatic",
@@ -86,7 +86,7 @@ export default {
       "expo-status-bar"
     ],
     extra: {
-      apiBaseUrl: "https://api.iema.ai",
+      apiBaseUrl: "https://iema.ai",
       revenueCatIosKey: process.env.REVENUECAT_IOS_API_KEY,
       revenueCatAndroidKey: process.env.REVENUECAT_ANDROID_API_KEY,
       eas: {
