@@ -4,7 +4,7 @@ export default {
     slug: "iema-ai",
     version: "3.2.0",
     orientation: "portrait",
-    icon: "./assets/logo.png",
+    icon: "./assets/icon-v2.png",
     userInterfaceStyle: "automatic",
     scheme: "iemaai",
     newArchEnabled: true,
@@ -37,8 +37,9 @@ export default {
       // under `ios` above; same remote-versioning story (EAS was already
       // at 37 while this said "1").
       adaptiveIcon: {
-        foregroundImage: "./assets/logo.png",
-        backgroundColor: "#3b82f6"
+        foregroundImage: "./assets/adaptive-foreground-v2.png",
+        backgroundImage: "./assets/adaptive-background-v2.png",
+        backgroundColor: "#0a0a0f"
       },
       permissions: [
         "android.permission.CAMERA",
