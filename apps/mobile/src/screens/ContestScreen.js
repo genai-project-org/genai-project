@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator } from "react-native";
 import {
   Trophy, Users, Clock, CheckCircle2, UserPlus, Search, User as UserIcon, Plus,
@@ -6,6 +6,7 @@ import {
 import api from "../api";
 import ScreenHeader from "../components/ScreenHeader";
 import { Card, Button, Input, Label, Divider } from "../components/UI";
+import ContestDashboard from "../components/contest/ContestDashboard";
 import { colors, spacing, fontSize, radii } from "../theme";
 
 // Same flattening trick the web app's Contest.jsx uses — FastAPI's 4xx
@@ -24,14 +25,22 @@ const ACCENT_COLORS = {
   amber: "#f59e0b", rose: "#f43f5e", sky: "#0ea5e9",
 };
 
+const ALL_MODES = ["create", "join", "solo"];
+
+// Which registration paths a contest allows: solo-only, team-only, or all.
+export function availableModes(reg) {
+  if (reg?.mode === "solo") return ["solo"];
+  if (reg?.mode === "team") return ["create", "join"];
+  return ALL_MODES;
+}
+
 /**
- * Mobile's ONLY contest-related screen — registration for a contest's team,
- * nothing else. Deliberately no code editor, no problem list, no submission
- * flow: solving/submitting contest problems is web-only (Practice Engine's
- * real code editor lives there). This mirrors the structured landing-page
- * content the web app renders (services/contest_service.py's
- * generate_landing_page output — a headline/tagline/highlights/accent, never
- * raw HTML), just laid out natively instead of pixel-matching the web page.
+ * Contest screen. Before registering it shows the structured landing-page
+ * copy the web app renders (services/contest_service.py's
+ * generate_landing_page output: a headline/tagline/highlights/accent, never
+ * raw HTML) with the registration options. Once on a team it becomes the
+ * participant dashboard; problems open in the Practice screen in contest
+ * mode, where Submit goes to the free contest endpoint.
  */
 export default function ContestScreen({ navigation }) {
   const [contests, setContests] = useState([]);
@@ -43,6 +52,7 @@ export default function ContestScreen({ navigation }) {
   const [mode, setMode] = useState("create"); // 'create' | 'join' | 'solo'
   const [teamName, setTeamName] = useState("");
   const [teammateEmails, setTeammateEmails] = useState("");
+  const [accessCode, setAccessCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   const [openTeams, setOpenTeams] = useState(null);
@@ -70,23 +80,46 @@ export default function ContestScreen({ navigation }) {
     })();
   }, []);
 
-  const loadContest = async (id) => {
+  const loadContest = async (id, silent) => {
     if (!id) return;
-    setLoading(true);
-    setError("");
+    if (!silent) {
+      setLoading(true);
+      setError("");
+    }
     try {
       const { data } = await api.get(`/contest/${id}`);
-      setContest(data);
+      if (data && typeof data === "object") setContest(data);
     } catch (e) {
-      setError(detailToString(e, "Failed to load contest"));
+      // A background refresh failing is transient; the next tick retries.
+      if (!silent) setError(detailToString(e, "Failed to load contest"));
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
     if (contestId) loadContest(contestId);
   }, [contestId]);
+
+  const refreshContestSilently = useCallback(() => {
+    if (contestId) loadContest(contestId, true);
+  }, [contestId]);
+
+  const reg = contest?.registration || {};
+  const modes = useMemo(() => availableModes(contest?.registration), [contest?.registration]);
+  useEffect(() => {
+    if (!modes.includes(mode)) setMode(modes[0]);
+  }, [modes, mode]);
+  const code = accessCode.trim() || undefined;
+  const closedReason = !contest
+    ? null
+    : contest.status === "ended"
+      ? "Registration is closed. This contest has already ended."
+      : reg.open === false
+        ? reg.reason || "Registration is closed."
+        : reg.access === "invite_only" && contest.invited === false
+          ? "This contest is invite-only. Sign in with the email address you were invited on to register."
+          : null;
 
   useEffect(() => {
     if (mode !== "join" || !contestId || contest?.my_team) return;
@@ -120,7 +153,7 @@ export default function ContestScreen({ navigation }) {
     try {
       const member_emails = teammateEmails.split(",").map((e) => e.trim()).filter(Boolean);
       await api.post(`/contest/${contestId}/teams`, {
-        name: teamName.trim(), member_emails, open_to_join: openToJoin,
+        name: teamName.trim(), member_emails, open_to_join: openToJoin, access_code: code,
       });
       setTeamName("");
       setTeammateEmails("");
@@ -137,7 +170,7 @@ export default function ContestScreen({ navigation }) {
     setSubmitting(true);
     try {
       await api.post(`/contest/${contestId}/teams`, {
-        name: "Solo Team", member_emails: [], open_to_join: false,
+        name: "Solo Team", member_emails: [], open_to_join: false, access_code: code,
       });
       await loadContest(contestId);
     } catch (e) {
@@ -151,7 +184,7 @@ export default function ContestScreen({ navigation }) {
     if (joiningId) return;
     setJoiningId(teamId);
     try {
-      await api.post(`/contest/${contestId}/teams/${teamId}/join`);
+      await api.post(`/contest/${contestId}/teams/${teamId}/join`, { access_code: code });
       await loadContest(contestId);
     } catch (e) {
       setError(detailToString(e, "Failed to join team"));
@@ -163,7 +196,7 @@ export default function ContestScreen({ navigation }) {
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }} testID="contest-screen">
       <ScreenHeader title="Contest" navigation={navigation} />
-      <ScrollView contentContainerStyle={{ padding: spacing.md, gap: spacing.md }}>
+      <ScrollView contentContainerStyle={{ padding: spacing.md, gap: spacing.md }} keyboardShouldPersistTaps="handled">
         {loading && (
           <View style={{ paddingVertical: 40, alignItems: "center" }}>
             <ActivityIndicator color={colors.primary} />
@@ -211,6 +244,7 @@ export default function ContestScreen({ navigation }) {
 
             {/* Structured landing content — native layout of the same
                 LLM-generated (or fallback) copy the web landing page uses. */}
+            {!contest.my_team && (
             <Card style={{ borderColor: accentColor + "50" }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 8 }}>
                 <Trophy size={16} color={accentColor} />
@@ -238,25 +272,22 @@ export default function ContestScreen({ navigation }) {
                 </Text>
               </View>
               <Text style={{ color: colors.textDim, fontSize: fontSize.xs, marginTop: 4 }}>
-                {contest.problems.length} problem(s) · status: {contest.status}
+                {(contest.problems || []).length} problem(s) · status: {contest.status}
               </Text>
             </Card>
+            )}
 
-            {/* Already registered: confirmation only — no leaderboard, no
-                problems, no submission UI. That all stays on the web app. */}
+            {/* Registered: the participant dashboard. Not registered: the
+                landing copy above plus the registration options below. */}
             {contest.my_team ? (
-              <Card testID="contest-mobile-already-registered">
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 6 }}>
-                  <CheckCircle2 size={18} color={colors.success} />
-                  <Text style={{ color: colors.text, fontSize: fontSize.lg, fontWeight: "600" }}>You're registered!</Text>
-                </View>
-                <Text style={{ color: colors.textMuted, fontSize: fontSize.sm, marginBottom: 4 }}>
-                  Team: {contest.my_team.name} ({contest.my_team.member_user_ids.length} member(s))
-                </Text>
-                <Text style={{ color: colors.textDim, fontSize: fontSize.xs }}>
-                  Open the web app to view the leaderboard, solve problems and download your certificate — contest
-                  solving is web-only.
-                </Text>
+              <ContestDashboard
+                contest={contest}
+                navigation={navigation}
+                onRefreshContest={refreshContestSilently}
+              />
+            ) : closedReason ? (
+              <Card testID="contest-mobile-closed">
+                <Text style={{ color: colors.textMuted, fontSize: fontSize.sm }}>{closedReason}</Text>
               </Card>
             ) : (
               <Card testID="contest-mobile-registration">
@@ -266,10 +297,27 @@ export default function ContestScreen({ navigation }) {
 
                 {/* Three explicit, distinct paths — not one form that assumes
                     you already have named teammates in hand. */}
+                {reg.access === "code" && (
+                  <View style={{ marginBottom: 10 }}>
+                    <Label>Access code</Label>
+                    <Input value={accessCode} onChangeText={setAccessCode} placeholder="Access code" testID="contest-mobile-access-code" />
+                  </View>
+                )}
+                {reg.spots_left != null && (
+                  <Text style={{ color: colors.textDim, fontSize: fontSize.xs, marginBottom: 8 }}>
+                    {String(reg.spots_left)} spot(s) left
+                  </Text>
+                )}
                 <View style={{ flexDirection: "row", gap: 6, marginBottom: 14 }}>
-                  <ModeTab label="Create" Icon={UserPlus} active={mode === "create"} onPress={() => setMode("create")} testID="contest-mobile-mode-create" />
-                  <ModeTab label="Join open" Icon={Search} active={mode === "join"} onPress={() => setMode("join")} testID="contest-mobile-mode-join" />
-                  <ModeTab label="Solo" Icon={UserIcon} active={mode === "solo"} onPress={() => setMode("solo")} testID="contest-mobile-mode-solo" />
+                  {modes.includes("create") && (
+                    <ModeTab label="Create" Icon={UserPlus} active={mode === "create"} onPress={() => setMode("create")} testID="contest-mobile-mode-create" />
+                  )}
+                  {modes.includes("join") && (
+                    <ModeTab label="Join open" Icon={Search} active={mode === "join"} onPress={() => setMode("join")} testID="contest-mobile-mode-join" />
+                  )}
+                  {modes.includes("solo") && (
+                    <ModeTab label="Solo" Icon={UserIcon} active={mode === "solo"} onPress={() => setMode("solo")} testID="contest-mobile-mode-solo" />
+                  )}
                 </View>
 
                 {mode === "create" && (
