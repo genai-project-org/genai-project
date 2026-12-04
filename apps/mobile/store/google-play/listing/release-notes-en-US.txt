@@ -1,0 +1,7 @@
+• New: AI Workspace. Type @GitHub, @Slack, @Gmail and more to get work done across your apps
+• New: Connectors page to link your apps with one switch
+• New: Practice, Resume, Roadmap and job pipeline on mobile
+• Mock interviews: the interviewer now starts with introductions, explains each problem in full and helps when you are stuck
+• Code Builder: push to GitHub without a token, and share links
+• New credit packs and pay as you go
+• Faster voice replies and many fixes

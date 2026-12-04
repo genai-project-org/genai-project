@@ -1,0 +1,48 @@
+IEMA.ai is one AI platform for students, professionals and founders. Practise interviews, get work done across your apps, build software from a prompt and grow your career, with a single credit wallet that works on web and mobile.
+
+AGENTIC MOCK INTERVIEWS
+• A realistic interviewer that speaks, listens and asks follow-up questions
+• DSA, system design, low-level design and behavioural rounds
+• Write and run code during the interview
+• Hints when you are stuck, never the full answer
+• Proctoring that mirrors real online interviews
+• A detailed report with scores for communication, problem solving and correctness
+
+AI WORKSPACE WITH CONNECTORS
+• Type @GitHub, @Slack, @Gmail, @Notion and more, then say what you need
+• The workspace plans the steps, calls your apps and shows every step as it happens
+• Actions that send, delete or merge wait for your confirmation
+• Connect or disconnect any app with one switch
+
+CODE BUILDER
+• Describe an app and get a working project you can preview
+• Refine it in plain language
+• Share a link or push to GitHub in one tap, with a meaningful commit message
+
+HACK-A-THON CONTESTS
+• Join live coding contests solo or as a team
+• Solve problems, submit and climb the live leaderboard
+• Certificates for winners and participants
+
+PRACTICE AND CAREER
+• A problem bank with a built-in code runner
+• Resume analysis and improvement
+• Personal learning roadmaps
+• Job search and an application pipeline
+• Career and wellbeing counselling chat
+
+AI STUDIO AND CHAT
+• Chat with leading AI models
+• Generate images, video and summaries
+
+ONE WALLET, NO PLAN WALLS
+• Welcome credits when you join and free daily credits
+• Top up with a pack or pay as you go, only when you need more
+• Credits work across every feature
+
+YOUR DATA
+• Camera and microphone are used only during a mock interview or when you attach a photo
+• Delete your account at any time from Settings
+• Report any AI response you find offensive from inside the app
+
+Privacy policy: https://iema.ai/privacy

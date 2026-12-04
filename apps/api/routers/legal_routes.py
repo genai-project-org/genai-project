@@ -6,7 +6,7 @@ from fastapi.responses import HTMLResponse
 
 router = APIRouter(tags=["legal"])
 
-LAST_UPDATED = "August 19, 2026"
+LAST_UPDATED = "December 4, 2026"
 
 PRIVACY_HTML = f"""<!doctype html>
 <html lang="en">
@@ -56,6 +56,23 @@ PRIVACY_HTML = f"""<!doctype html>
   <p><strong>Photos and camera.</strong> If you attach an image to a chat, the app opens your
   device's native photo picker or camera — we only receive the specific photo you choose to
   share, never broad access to your photo library.</p>
+  <p><strong>Mock interviews: camera, microphone and proctoring.</strong> When you start a mock
+  interview, the app uses your camera and microphone for that session only. Your spoken answers
+  are sent to our servers to be transcribed, and the transcript, any code you write, and your
+  scores are stored so we can build your report. Face detection (checking that one person is
+  present) runs on your device. If a proctoring rule is broken (for example leaving the interview
+  screen or more than one face), we record the type and time of the violation and may store a
+  short audio or video clip of that moment as evidence. A voice sample from your answers may be
+  compared within the session to check that the same person is answering. We do not use this
+  data to identify you outside the interview feature.</p>
+  <p><strong>Connected apps (connectors).</strong> If you connect a third-party account such as
+  GitHub, Slack, Google, Notion or others, we store the access token that provider issues, in
+  encrypted form, so the Workspace can act on your request. We read or change data in that
+  account only when you ask the Workspace to, and you can disconnect an app at any time from the
+  Connectors page, which deletes the stored token.</p>
+  <p><strong>Code builder.</strong> Projects you generate are stored in your account. If you
+  choose to share a project or push it to GitHub, its files are published to the share link or
+  to the repository you name.</p>
 
   <h2>How we use your information</h2>
   <ul>
