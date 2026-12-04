@@ -3,7 +3,7 @@ import { View, Text, ScrollView, Image, TouchableOpacity, Alert, Linking, Activi
 import { useFocusEffect } from '@react-navigation/native';
 import { ChevronDown, Check, Sparkles, ImageIcon, FileText, Video as VideoIcon, Download, Link as LinkIcon, History as HistoryIcon, Loader2 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import api from '../api';
 import ScreenHeader from '../components/ScreenHeader';

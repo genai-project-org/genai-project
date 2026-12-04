@@ -140,6 +140,9 @@ import {
   GraduationCap,
   Trophy,
   Plug,
+  Terminal,
+  Map as MapIcon,
+  Kanban,
 } from "lucide-react-native";
 
 import { logout } from "../store/slices/authSlice";
@@ -163,10 +166,6 @@ const comingSoon = [
   {
     label: "Research Intelligence",
     Icon: FlaskConical,
-  },
-  {
-    label: "Resume Intelligence",
-    Icon: FileText,
   },
 ];
 
@@ -416,8 +415,35 @@ export default function DrawerContent({ navigation, state }) {
           activeItem={active === "Mock Interviews"}
         />
 
-        {/* Registration-only — solving/submitting contest problems stays on
-            the web app's real code editor, never mobile. */}
+        <MenuItem
+          label="Career Pipeline"
+          Icon={Kanban}
+          screen="Career Pipeline"
+          activeItem={active === "Career Pipeline"}
+        />
+
+        <MenuItem
+          label="Resume Intelligence"
+          Icon={FileText}
+          screen="Resume"
+          activeItem={active === "Resume"}
+        />
+
+        <MenuItem
+          label="Practice"
+          Icon={Terminal}
+          screen="Practice"
+          activeItem={active === "Practice"}
+        />
+
+        <MenuItem
+          label="Roadmap"
+          Icon={MapIcon}
+          screen="Roadmap"
+          activeItem={active === "Roadmap"}
+        />
+
+        {/* Contest problems open in Practice in contest mode. */}
         <MenuItem
           label="Contest"
           Icon={Trophy}
