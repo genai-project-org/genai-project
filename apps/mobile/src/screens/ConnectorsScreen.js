@@ -99,7 +99,7 @@ function Sheet({ visible, title, description, onClose, children }) {
   const insets = useSafeAreaInsets();
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
+      <KeyboardAvoidingView behavior={"padding"} style={{ flex: 1 }}>
         <View style={{ flex: 1, backgroundColor: '#000000a0', justifyContent: 'flex-end' }}>
           <View
             style={{

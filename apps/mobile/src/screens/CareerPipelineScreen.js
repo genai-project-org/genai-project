@@ -631,7 +631,7 @@ export function PipelineContent({ navigation, reloadSignal = 0 }) {
         {activeAddon ? (
           <KeyboardAvoidingView
             style={{ flex: 1, backgroundColor: colors.bg }}
-            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            behavior={"padding"}
             testID="career-pipeline-addon-panel"
           >
             <View
@@ -739,7 +739,7 @@ export default function CareerPipelineScreen({ navigation }) {
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }} testID="career-pipeline-screen">
       <ScreenHeader title="Career Pipeline" navigation={navigation} />
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={"padding"}>
         <ScrollView
           contentContainerStyle={{ padding: spacing.md, gap: spacing.md, paddingBottom: spacing.xxl }}
           keyboardShouldPersistTaps="handled"

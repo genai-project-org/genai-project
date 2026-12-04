@@ -352,7 +352,7 @@ function ProjectDetail({ project, navigation, onBack, onChange, onRefined }) {
 
   return (
     <KeyboardAvoidingView
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      behavior={"padding"}
       style={{ flex: 1, backgroundColor: colors.bg }}
       testID="builder-project-screen"
     >
@@ -730,7 +730,7 @@ function CreateModal({ visible, onClose, onCreated }) {
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={busy ? undefined : onClose}>
       <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior={"padding"}
         style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.6)" }}
       >
         <View

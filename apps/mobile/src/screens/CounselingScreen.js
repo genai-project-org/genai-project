@@ -373,7 +373,7 @@ export default function CounselingScreen({ navigation }) {
   return (
     <KeyboardAvoidingView
       style={{ flex: 1, backgroundColor: colors.bg }}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      behavior={"padding"}
       testID="counseling-screen"
     >
       <ScreenHeader

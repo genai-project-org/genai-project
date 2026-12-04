@@ -562,7 +562,7 @@ export default function InterviewSessionScreen({ navigation, route }) {
 
   return (
     <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior={"padding"}
       style={{ flex: 1, backgroundColor: colors.bg }}
       testID="interview-session-screen"
     >

@@ -1009,7 +1009,7 @@ export default function ProblemView({ problemId, contestId, navigation, onBack, 
   );
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior={"padding"}>
       <ScrollView
         contentContainerStyle={{ padding: spacing.md, gap: spacing.md, paddingBottom: spacing.xxl }}
         keyboardShouldPersistTaps="handled"

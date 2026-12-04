@@ -186,7 +186,7 @@ export default function ResumeScreen({ navigation }) {
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }} testID="resume-screen">
       <ScreenHeader title="Resume" navigation={navigation} />
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={"padding"}>
         <ScrollView
           contentContainerStyle={{ padding: spacing.md, gap: spacing.md, paddingBottom: spacing.xxl }}
           keyboardShouldPersistTaps="handled"
