@@ -139,6 +139,7 @@ import {
   Mail,
   GraduationCap,
   Trophy,
+  Plug,
 } from "lucide-react-native";
 
 import { logout } from "../store/slices/authSlice";
@@ -328,6 +329,13 @@ export default function DrawerContent({ navigation, state }) {
           Icon={MessageSquare}
           screen="AI Workspace"
           activeItem={active === "AI Workspace"}
+        />
+
+        <MenuItem
+          label="Connectors"
+          Icon={Plug}
+          screen="Connectors"
+          activeItem={active === "Connectors"}
         />
 
         {/* BUILD */}

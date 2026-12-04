@@ -24,6 +24,7 @@ import InterviewSetupScreen from "../screens/InterviewSetupScreen";
 import InterviewSystemCheckScreen from "../screens/InterviewSystemCheckScreen";
 import InterviewSessionScreen from "../screens/InterviewSessionScreen";
 import InterviewReportScreen from "../screens/InterviewReportScreen";
+import ConnectorsScreen from "../screens/ConnectorsScreen";
 import DrawerContent from "../components/DrawerContent";
 
 const Stack = createNativeStackNavigator();
@@ -67,6 +68,7 @@ function AppDrawer() {
       screenOptions={{ headerShown: false, drawerType: "front" }}
     >
       <Drawer.Screen name="AI Workspace" component={ChatStack} />
+      <Drawer.Screen name="Connectors" component={ConnectorsScreen} />
       <Drawer.Screen name="AI Studio" component={StudioScreen} />
       <Drawer.Screen name="Code Builder" component={BuilderScreen} />
       <Drawer.Screen name="Counseling" component={CounselingScreen} />
