@@ -15,15 +15,39 @@ import { Loader2, Plug } from 'lucide-react';
  * - Trello-style redirect_token (`?connector=trello#token=...`): no code/state
  *   round trip at all — the per-user token is already final, just sitting in
  *   the URL fragment (see oauth_service.py's build_redirect_token_url).
+ *
+ * Mobile app: providers only have this one URL registered and refuse custom
+ * schemes, so the app (apps/mobile/src/services/connectorOAuth.js) opens the
+ * provider in an auth session and lands here WITHOUT an opener. In that case
+ * the same query string / fragment is forwarded to the app's deep link
+ * (`iemaai://connectors/oauth-callback`), which closes the auth session and
+ * lets the app finish the exchange. The popup flow above is unchanged.
  */
+const MOBILE_RETURN_URL = 'iemaai://connectors/oauth-callback';
+
 export default function ConnectorOAuthCallback() {
   const [params] = useSearchParams();
   const sentRef = useRef(false);
   const [closed, setClosed] = useState(false);
+  const [appLink, setAppLink] = useState(null);
 
   useEffect(() => {
     if (sentRef.current) return;
     sentRef.current = true;
+
+    const ua = navigator.userAgent || '';
+    // iPadOS reports a desktop Safari UA, hence the touch-point check.
+    const onPhoneOrTablet = /Android|iPhone|iPad|iPod/i.test(ua)
+      || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+    if (!window.opener && onPhoneOrTablet) {
+      // Not a popup of the web app: hand the result back to the mobile app.
+      const link = `${MOBILE_RETURN_URL}${window.location.search}${window.location.hash}`;
+      // A real link is rendered too: some in-app browsers block a scripted
+      // jump to a custom scheme, but a tap always works.
+      setAppLink(link);
+      window.location.replace(link);
+      return undefined;
+    }
 
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
     const fragmentToken = hashParams.get('token');
@@ -50,7 +74,14 @@ export default function ConnectorOAuthCallback() {
       <div className="h-14 w-14 rounded-2xl bg-primary/10 border border-primary/30 flex items-center justify-center mb-6">
         <Plug className="h-6 w-6 text-primary" />
       </div>
-      {!closed ? (
+      {appLink ? (
+        <>
+          <p className="text-muted-foreground text-sm mb-4">Returning to the IEMA.ai app…</p>
+          <a href={appLink} className="text-primary text-sm underline" data-testid="connector-oauth-return-to-app">
+            Tap here if the app does not open
+          </a>
+        </>
+      ) : !closed ? (
         <>
           <Loader2 className="h-6 w-6 animate-spin text-primary mb-2" />
           <p className="text-muted-foreground text-sm">Connecting…</p>
