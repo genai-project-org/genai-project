@@ -63,14 +63,24 @@ export default {
         {
           photosPermission: "IEMA.ai uses the system photo picker so you can attach images to chats without granting broad photo-library access.",
           cameraPermission: "IEMA.ai needs the camera only when you tap the camera icon to attach a photo.",
-          microphonePermission: false
+          // Not `false`: that strips RECORD_AUDIO from the Android manifest, which the mock
+          // interview needs for spoken answers (see the expo-audio entry below).
+          microphonePermission: "IEMA.ai uses the microphone for your spoken answers in mock interviews."
         }
       ],
       "expo-secure-store",
       "expo-asset",
       "expo-iap",
       "expo-sharing",
-      "expo-audio",
+      [
+        "expo-audio",
+        {
+          microphonePermission: "IEMA.ai uses the microphone for your spoken answers in mock interviews.",
+          // No background audio: keeps FOREGROUND_SERVICE permissions (and their Play declaration) out.
+          enableBackgroundPlayback: false,
+          enableBackgroundRecording: false
+        }
+      ],
       "expo-document-picker",
       [
         "expo-build-properties",
