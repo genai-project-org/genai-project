@@ -7,7 +7,8 @@ Everything needed to publish this release in Play Console. Work top to bottom. I
 - Files in this folder:
   - `graphics/app-icon-512.png` (512 x 512 store icon)
   - `graphics/feature-graphic-1024x500.png` (feature graphic)
-  - `screenshots/` (empty: see section 4)
+  - `screenshots/` (16 phone screenshots, 1080 x 2400: see section 4)
+  - `IEMA-ai-3.2.0-build49.aab` (the file to upload; on this Mac only, not in git)
   - `listing/` (the texts below as plain files, one per field)
 
 ## 1. The build to upload
@@ -34,20 +35,20 @@ See `BUILD.md` in this folder for the build number, download link and how it was
 - App icon: upload `graphics/app-icon-512.png`
 - Feature graphic: upload `graphics/feature-graphic-1024x500.png`
 
-## 4. Screenshots: **TEAM**
+## 4. Screenshots
 
-Play needs at least 2 phone screenshots (4 or more recommended; 16:9 or 9:16, each side 320 to 3840 px). They must be taken from the real app, so they cannot be prepared in advance. Install the build on an Android phone and capture these screens in this order, in dark theme, signed in to a demo account with some history:
+`screenshots/` holds 16 captures (1080 x 2400, portrait, dark theme) taken from this app on an Android emulator with a demo account. Play accepts up to 8 per device type. Suggested 8, in this order:
 
-1. Chat / Workspace with an `@GitHub` request and the step timeline visible
-2. Mock interview session (interviewer on screen, question shown)
-3. Interview report (scores and chart)
-4. Code Builder with a generated project preview
-5. Hack-a-Thon contest with the leaderboard
-6. Connectors list with a few connected
-7. Practice problem with the code editor
-8. Billing: packs and pay as you go
+1. `01-workspace-timeline.png` (Workspace: `@GitHub` request and the step timeline)
+2. `03-interview-session.png` (mock interview in progress)
+3. `04-builder.png` (Code Builder project)
+4. `05-contest.png` (Hack-a-Thon dashboard)
+5. `06-connectors.png` (Connectors)
+6. `08-practice-code.png` (Practice code editor)
+7. `01-chat.png` (chat answer with code)
+8. `09-billing.png` (credits: pay as you go and packs)
 
-Save them into `screenshots/` as `01-workspace.png`, `02-interview.png`, and so on. Do not include personal emails or real names in the captures.
+**TEAM, optional but recommended:** retake `03-interview-session.png` on a real phone. The emulator's camera shows a placeholder picture in the small self-view instead of a person. Also consider a Workspace capture with a connected app once connectors can be linked from the phone (see `BUILD.md`, item 1).
 
 ## 5. App content declarations (Policy > App content)
 
@@ -71,16 +72,16 @@ Category: **Reference, News, or Educational**. Answer **No** to violence, sexual
 
 The app generates text, images and video with AI. Play requires an in-app way to report offensive AI output: the app has it (the flag/report button on each AI message). Mention this if the form asks.
 
-## 6. Reviewer access: **TEAM**
+## 6. Reviewer access
 
-Create a normal account on `https://iema.ai` for Google's reviewers and enter it under **App access**:
+A reviewer account already exists on `https://iema.ai` with 3,000+ credits and 10 mock interview sessions:
 
-- Username: `<reviewer email>`
-- Password: `<password>`
-- Instructions to paste:
-  > Sign in with the email and password above (email sign-in, no verification code needed). The account has credits preloaded. Mock Interview needs camera and microphone permission. Connectors are optional and need a third-party account.
+- Username: `playreview@iema.ai`
+- Password: in the file `.play-reviewer-account` at the repository root on the owner's Mac (not in git). Ask the owner for it.
+- Instructions to paste under **App access**:
+  > Sign in with the email and password above (email sign-in, no verification code needed). The account has credits and mock interview sessions preloaded. Mock Interview needs camera and microphone permission. Connectors are optional and need a third-party account.
 
-Ask the admin to add credits to this account (Admin > Users) so every feature can be opened.
+If a mock interview shows "resume your active session", choose resume or wait: sessions end on their own after the round time.
 
 ## 7. Data safety form (Policy > App content > Data safety)
 
