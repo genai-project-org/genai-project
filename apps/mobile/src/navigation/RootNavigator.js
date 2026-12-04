@@ -24,6 +24,10 @@ import InterviewSetupScreen from "../screens/InterviewSetupScreen";
 import InterviewSystemCheckScreen from "../screens/InterviewSystemCheckScreen";
 import InterviewSessionScreen from "../screens/InterviewSessionScreen";
 import InterviewReportScreen from "../screens/InterviewReportScreen";
+import PracticeScreen from "../screens/PracticeScreen";
+import RoadmapScreen from "../screens/RoadmapScreen";
+import ResumeScreen from "../screens/ResumeScreen";
+import CareerPipelineScreen from "../screens/CareerPipelineScreen";
 import DrawerContent from "../components/DrawerContent";
 
 const Stack = createNativeStackNavigator();
@@ -73,6 +77,10 @@ function AppDrawer() {
       <Drawer.Screen name="Career Intelligence" component={CareerScreen} />
       <Drawer.Screen name="Mock Interviews" component={InterviewStack} />
       <Drawer.Screen name="Contest" component={ContestScreen} />
+      <Drawer.Screen name="Practice" component={PracticeScreen} />
+      <Drawer.Screen name="Roadmap" component={RoadmapScreen} />
+      <Drawer.Screen name="Resume" component={ResumeScreen} />
+      <Drawer.Screen name="Career Pipeline" component={CareerPipelineScreen} />
       <Drawer.Screen name="Usage" component={UsageScreen} />
       <Drawer.Screen name="Wallet" component={WalletScreen} />
       <Drawer.Screen name="Billing" component={BillingScreen} />
