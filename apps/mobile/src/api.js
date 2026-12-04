@@ -27,8 +27,12 @@ api.interceptors.response.use(
   (r) => r,
   async (error) => {
     const original = error.config;
-    // Out of credits is a prompt, not an error wall.
-    if (error.response?.status === 402 && !rechargePromptOpen) {
+    // Out of credits is a prompt, not an error wall. "Recharge" opens the Billing
+    // screen, which pays through whichever provider src/config/payments.js selects.
+    // Mock Interview 402s mean "no interview sessions left" (a separate entitlement,
+    // handled on the interview screens), so they do not get the credits prompt.
+    const isInterviewCall = String(original?.url || '').startsWith('/interview/');
+    if (error.response?.status === 402 && !rechargePromptOpen && !isInterviewCall) {
       rechargePromptOpen = true;
       Alert.alert(
         "Time for a quick recharge",

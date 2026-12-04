@@ -22,7 +22,10 @@ import Animated, {
   withSequence,
 } from 'react-native-reanimated';
 import { Mic, Square, Send, LogOut } from 'lucide-react-native';
-import * as FileSystem from 'expo-file-system';
+// The legacy entry point on purpose: in this SDK the root "expo-file-system"
+// export of writeAsStringAsync throws at runtime (and has no cacheDirectory),
+// which silently disabled every interviewer audio clip.
+import * as FileSystem from 'expo-file-system/legacy';
 import {
   useAudioRecorder,
   RecordingPresets,
@@ -32,9 +35,11 @@ import {
 } from 'expo-audio';
 import {
   getSessionStatus,
+  startSession,
   submitTurn,
   endSession,
   reportViolation,
+  acknowledgeWarning,
 } from '../services/interviewApi';
 import { setWarningCount, clearActiveSession } from '../store/slices/interviewSlice';
 import InterviewAvatar from '../components/InterviewAvatar';
@@ -51,6 +56,20 @@ const FACE_VIOLATION_STREAK = 3;
 // doesn't false-positive.
 const BACKGROUND_DEBOUNCE_MS = 2000;
 const VIOLATION_COOLDOWN_MS = 20000;
+// On the terminating violation the interviewer says so out loud; keep the live
+// screen (and its audio player) up long enough for that message to finish.
+// Same delay as the web app (InterviewSession.jsx).
+export const TERMINATION_SPEECH_DELAY_MS = 9000;
+// "Interview complete" interstitial before the report, as on the web.
+export const COMPLETED_REDIRECT_DELAY_MS = 3500;
+const ACTIVE_STATUSES = ['created', 'technical_in_progress', 'behavioral_in_progress'];
+
+const errorDetail = (err, fallback) => {
+  const detail = err?.response?.data?.detail;
+  if (typeof detail === 'string' && detail.trim()) return detail;
+  if (detail && typeof detail === 'object' && typeof detail.message === 'string') return detail.message;
+  return fallback;
+};
 
 export default function InterviewSessionScreen({ navigation, route }) {
   const { sessionId } = route.params || {};
@@ -66,7 +85,11 @@ export default function InterviewSessionScreen({ navigation, route }) {
   const [busy, setBusy] = useState(false); // awaiting a turn response
   const [isRecording, setIsRecording] = useState(false);
   const [terminated, setTerminated] = useState(false);
+  const [completed, setCompleted] = useState(false);
+  const [ending, setEnding] = useState(false); // session is over; the final message is still playing
   const [warningBanner, setWarningBanner] = useState(null);
+  const [openingLoading, setOpeningLoading] = useState(true);
+  const [openingError, setOpeningError] = useState(false);
 
   const [activePlayer, setActivePlayer] = useState(null);
   const listRef = useRef(null);
@@ -77,6 +100,23 @@ export default function InterviewSessionScreen({ navigation, route }) {
   const pollRef = useRef(null);
   const endedRef = useRef(false);
   const lastRoundRef = useRef('technical');
+  const mountedRef = useRef(true);
+  const timersRef = useRef([]);
+
+  // Timers that must not fire after the screen is gone.
+  const later = useCallback((fn, ms) => {
+    const id = setTimeout(() => { if (mountedRef.current) fn(); }, ms);
+    timersRef.current.push(id);
+    return id;
+  }, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      timersRef.current.forEach(clearTimeout);
+      timersRef.current = [];
+    };
+  }, []);
 
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
 
@@ -97,30 +137,116 @@ export default function InterviewSessionScreen({ navigation, route }) {
     setTimeout(() => listRef.current?.scrollToEnd?.({ animated: true }), 50);
   }, []);
 
+  // ---- Interviewer voice: ONE player for replies, the opening and the spoken
+  // proctoring warnings. Starting a new clip replaces (and releases) the
+  // previous one, so a warning cuts in over whatever was being said. ----
+  const playInterviewerAudio = useCallback(
+    async (base64) => {
+      if (!base64 || typeof base64 !== 'string') return false;
+      try {
+        const path = `${FileSystem.cacheDirectory}interview-tts-${Date.now()}.wav`;
+        await FileSystem.writeAsStringAsync(path, base64, { encoding: FileSystem.EncodingType.Base64 });
+        if (!mountedRef.current) return false;
+        const player = createAudioPlayer(path);
+        setActivePlayer(player);
+        setAvatarState('talking');
+        player.play();
+        return true;
+      } catch {
+        // Playback is a nice-to-have — the interviewer's text is always shown.
+        setAvatarState('nodding');
+        later(() => setAvatarState('listening'), 1200);
+        return false;
+      }
+    },
+    [later]
+  );
+
+  // One place that reacts to the session being over, whether that arrives via
+  // the status poll, a turn response or the opening call.
+  const handleTerminalStatus = useCallback(
+    (status) => {
+      if (!status || ACTIVE_STATUSES.includes(status)) return false;
+      if (endedRef.current) return true; // already being handled (e.g. final warning is playing)
+      endedRef.current = true;
+      if (status === 'terminated_violations') {
+        setTerminated(true);
+        return true;
+      }
+      // completed / expired / abandoned / terminated_error: say so, then go to
+      // the report on our own (the candidate should never have to find it).
+      setCompleted(true);
+      dispatch(clearActiveSession());
+      later(() => navigation.replace('InterviewReport', { sessionId }), COMPLETED_REDIRECT_DELAY_MS);
+      return true;
+    },
+    [dispatch, navigation, sessionId, later]
+  );
+
+  const acknowledgeFinalWarning = useCallback(async () => {
+    try {
+      const data = await acknowledgeWarning(sessionId);
+      if (!mountedRef.current || endedRef.current) return;
+      if (Number.isFinite(Number(data?.minutes_remaining))) setMinutesRemaining(Number(data.minutes_remaining));
+      if (data?.round) {
+        setRound(data.round);
+        lastRoundRef.current = data.round;
+      }
+      handleTerminalStatus(data?.session_status);
+    } catch {
+      // The status poll resyncs the clock either way.
+    }
+  }, [sessionId, handleTerminalStatus]);
+
   const applyViolationResult = useCallback(
     (result) => {
-      dispatch(setWarningCount(result.warning_count));
+      if (!result || typeof result !== 'object') return;
+      const count = Number(result.warning_count) || 0;
+      dispatch(setWarningCount(count));
+      // The interviewer says the warning out loud, sternly, in their own voice
+      // (same player as their replies). Text is shown too in case audio fails.
+      const spoken = typeof result.warning_audio_base64 === 'string' && result.warning_audio_base64.length > 0;
+      const warningText = typeof result.warning_text === 'string' ? result.warning_text.trim() : '';
+      if (spoken) {
+        playInterviewerAudio(result.warning_audio_base64).then((ok) => {
+          // The clip drives the avatar while it plays; fall back to the warning pose.
+          if (!ok && mountedRef.current) setAvatarState('warning');
+        });
+      }
       if (result.terminated) {
         endedRef.current = true;
-        setTerminated(true);
+        setEnding(true);
+        if (!spoken) setAvatarState('warning');
+        borderPulse.value = withRepeat(withSequence(withTiming(1, { duration: 200 }), withTiming(0.2, { duration: 200 })), 4, true);
+        dispatch(clearActiveSession());
+        if (spoken) {
+          // Let the interviewer finish saying it before the screen is replaced.
+          setWarningBanner(warningText || 'Your interview is being ended after repeated proctoring warnings.');
+          later(() => setTerminated(true), TERMINATION_SPEECH_DELAY_MS);
+        } else {
+          setTerminated(true);
+        }
         return;
       }
-      if (result.warning_count === 1) {
-        setAvatarState('warning');
+      if (count === 1) {
+        if (!spoken) setAvatarState('warning');
         borderPulse.value = withSequence(withTiming(1, { duration: 200 }), withTiming(0, { duration: 800 }));
-        setWarningBanner(`Warning 1 of 2 — ${result.warnings_remaining} more ends your interview.`);
-        setTimeout(() => setWarningBanner(null), 5000);
-      } else if (result.warning_count >= 2) {
-        setAvatarState('warning');
+        const remaining = Number.isFinite(Number(result.warnings_remaining)) ? Number(result.warnings_remaining) : 1;
+        setWarningBanner(warningText || `Warning 1 of 2 — ${remaining} more ends your interview.`);
+        later(() => setWarningBanner(null), spoken ? 9000 : 5000);
+      } else if (count >= 2) {
+        if (!spoken) setAvatarState('warning');
         borderPulse.value = withRepeat(withSequence(withTiming(1, { duration: 200 }), withTiming(0.2, { duration: 200 })), 4, true);
+        // The server paused the round clock for this warning; acknowledging resumes it.
         Alert.alert(
           'Final warning',
-          'This is your final warning. One more violation will end your interview.',
-          [{ text: 'Understood' }]
+          `${warningText ? `${warningText}\n\n` : ''}This is your final warning. One more violation will end your interview. Your timer is paused until you acknowledge.`,
+          [{ text: 'I understand', onPress: acknowledgeFinalWarning }],
+          { cancelable: false }
         );
       }
     },
-    [dispatch, borderPulse]
+    [dispatch, borderPulse, playInterviewerAudio, later, acknowledgeFinalWarning]
   );
 
   const fireViolation = useCallback(
@@ -199,18 +325,7 @@ export default function InterviewSessionScreen({ navigation, route }) {
           setRound(status.round);
           interstitial.value = withSequence(withTiming(1, { duration: 400 }), withTiming(0, { duration: 400 }));
         }
-        if (
-          status.session_status &&
-          !['created', 'technical_in_progress', 'behavioral_in_progress'].includes(status.session_status)
-        ) {
-          endedRef.current = true;
-          if (status.session_status === 'terminated_violations') {
-            setTerminated(true);
-          } else {
-            dispatch(clearActiveSession());
-            navigation.replace('InterviewReport', { sessionId });
-          }
-        }
+        handleTerminalStatus(status.session_status);
       } catch {
         // Transient network hiccups shouldn't crash a live session.
       }
@@ -218,91 +333,134 @@ export default function InterviewSessionScreen({ navigation, route }) {
     poll();
     pollRef.current = setInterval(poll, STATUS_POLL_MS);
     return () => clearInterval(pollRef.current);
-  }, [sessionId, dispatch, navigation, interstitial]);
+  }, [sessionId, dispatch, interstitial, handleTerminalStatus]);
+
+  // ---- Opening: the interviewer greets the candidate and asks the first
+  // question; the candidate never has to speak first. Idempotent server-side,
+  // so resuming a session replays the existing opening. Retryable on failure. ----
+  const beginOpening = useCallback(async () => {
+    if (!sessionId || endedRef.current) return;
+    setOpeningError(false);
+    setOpeningLoading(true);
+    setAvatarState('thinking');
+    try {
+      const data = await startSession(sessionId);
+      if (!mountedRef.current || endedRef.current) return;
+      if (data?.interviewer_text) {
+        appendMessage({ id: `open${Date.now()}`, role: 'interviewer', text: String(data.interviewer_text) });
+      }
+      if (Number.isFinite(Number(data?.minutes_remaining))) setMinutesRemaining(Number(data.minutes_remaining));
+      if (data?.round) {
+        setRound(data.round);
+        lastRoundRef.current = data.round;
+      }
+      if (data?.warning_count != null) dispatch(setWarningCount(Number(data.warning_count) || 0));
+      if (handleTerminalStatus(data?.session_status)) return;
+      const played = await playInterviewerAudio(data?.interviewer_audio_base64);
+      if (!played && mountedRef.current) setAvatarState('listening');
+    } catch (err) {
+      if (!mountedRef.current || endedRef.current) return;
+      // The session may have ended while we were away (expired / completed).
+      try {
+        const status = await getSessionStatus(sessionId);
+        if (handleTerminalStatus(status?.session_status)) return;
+      } catch { /* fall through to the retry state */ }
+      if (!mountedRef.current) return;
+      setOpeningError(true);
+      setAvatarState('idle');
+    } finally {
+      if (mountedRef.current) setOpeningLoading(false);
+    }
+  }, [sessionId, appendMessage, dispatch, handleTerminalStatus, playInterviewerAudio]);
+
+  useEffect(() => {
+    beginOpening();
+    // Once per session: beginOpening is also the manual "Try again" action.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId]);
 
   // ---- Turn submission ----
-  const playInterviewerAudio = useCallback(
-    async (base64) => {
-      if (!base64) return;
-      try {
-        const path = `${FileSystem.cacheDirectory}interview-tts-${Date.now()}.wav`;
-        await FileSystem.writeAsStringAsync(path, base64, { encoding: FileSystem.EncodingType.Base64 });
-        const player = createAudioPlayer(path);
-        setActivePlayer(player);
-        setAvatarState('talking');
-        player.play();
-      } catch {
-        // Playback is a nice-to-have — the interviewer's text is always shown.
-        setAvatarState('nodding');
-        setTimeout(() => setAvatarState('listening'), 1200);
-      }
-    },
-    []
-  );
-
   const sendTurn = useCallback(
     async ({ modality, text = '', audio = null }) => {
-      if (busy || endedRef.current) return;
-      if (modality === 'text') {
-        appendMessage({ id: `u${Date.now()}`, role: 'candidate', text });
-      }
+      if (busy || endedRef.current) return false;
+      // Typed answers show up right away; the bubble is taken back if the turn fails.
+      const optimisticId = modality === 'text' ? `u${Date.now()}` : null;
+      if (optimisticId) appendMessage({ id: optimisticId, role: 'candidate', text });
       setBusy(true);
       setAvatarState('thinking');
       try {
-        const result = await submitTurn(sessionId, { modality, text, audio });
+        const result = (await submitTurn(sessionId, { modality, text, audio })) || {};
+        if (!mountedRef.current) return true;
         if (result.transcript && modality !== 'text') {
-          appendMessage({ id: `u${Date.now()}`, role: 'candidate', text: result.transcript });
+          appendMessage({ id: `u${Date.now()}`, role: 'candidate', text: String(result.transcript) });
         }
         if (result.interviewer_text) {
-          appendMessage({ id: `a${Date.now()}`, role: 'interviewer', text: result.interviewer_text });
+          appendMessage({ id: `a${Date.now()}`, role: 'interviewer', text: String(result.interviewer_text) });
         }
-        setMinutesRemaining(result.minutes_remaining);
+        if (Number.isFinite(Number(result.minutes_remaining))) setMinutesRemaining(Number(result.minutes_remaining));
         if (result.round) {
           setRound(result.round);
           lastRoundRef.current = result.round;
         }
-        dispatch(setWarningCount(result.warning_count));
-        if (result.interviewer_audio_base64) {
-          await playInterviewerAudio(result.interviewer_audio_base64);
-        } else {
+        if (result.warning_count != null) dispatch(setWarningCount(Number(result.warning_count) || 0));
+        const played = await playInterviewerAudio(result.interviewer_audio_base64);
+        if (!played && !result.interviewer_audio_base64) {
           setAvatarState('nodding');
-          setTimeout(() => setAvatarState('listening'), 1200);
+          later(() => setAvatarState('listening'), 1200);
         }
-        if (
-          result.session_status &&
-          !['created', 'technical_in_progress', 'behavioral_in_progress'].includes(result.session_status)
-        ) {
-          endedRef.current = true;
-          dispatch(clearActiveSession());
-          navigation.replace('InterviewReport', { sessionId });
-        }
+        // The interviewer can end the interview in a turn (final round done, time up):
+        // show that and move on to the report without waiting for the next poll.
+        handleTerminalStatus(result.session_status);
+        return true;
       } catch (err) {
-        Alert.alert('Turn failed', err.response?.data?.detail || 'Please try again.');
+        if (!mountedRef.current) return false;
+        if (optimisticId) setMessages((m) => m.filter((x) => x.id !== optimisticId));
         setAvatarState('listening');
+        // A turn can fail because the session just ended server-side.
+        let ended = false;
+        try {
+          const status = await getSessionStatus(sessionId);
+          ended = handleTerminalStatus(status?.session_status);
+        } catch { /* keep the generic message */ }
+        if (!ended) {
+          Alert.alert(
+            'Turn failed',
+            `${errorDetail(err, 'That turn did not go through.')}${modality === 'text' ? ' Your answer is still in the box, so you can send it again.' : ' Please try again.'}`
+          );
+        }
+        return false;
       } finally {
-        setBusy(false);
+        if (mountedRef.current) setBusy(false);
       }
     },
-    [busy, sessionId, appendMessage, dispatch, navigation, playInterviewerAudio]
+    [busy, sessionId, appendMessage, dispatch, playInterviewerAudio, handleTerminalStatus, later]
   );
 
-  const submitText = () => {
+  const submitText = async () => {
     const text = inputText.trim();
-    if (!text) return;
+    if (!text || busy || endedRef.current) return;
     setInputText('');
-    sendTurn({ modality: 'text', text });
+    const ok = await sendTurn({ modality: 'text', text });
+    // Never lose a typed answer to a failed turn (unless something newer was typed meanwhile).
+    if (!ok && mountedRef.current) setInputText((cur) => cur || text);
   };
 
   const toggleRecording = async () => {
-    if (busy) return;
+    if (busy || endedRef.current) return;
     if (isRecording) {
       setIsRecording(false);
       try {
         await recorder.stop();
+        if (!recorder.uri) {
+          setAvatarState('listening');
+          Alert.alert('Nothing was recorded', 'Tap the mic and try again, or type your answer instead.');
+          return;
+        }
         setAvatarState('thinking');
-        sendTurn({ modality: 'voice', audio: recorder.uri ? { uri: recorder.uri, name: 'answer.m4a', type: 'audio/m4a' } : null });
+        sendTurn({ modality: 'voice', audio: { uri: recorder.uri, name: 'answer.m4a', type: 'audio/m4a' } });
       } catch {
         setAvatarState('listening');
+        Alert.alert('Recording failed', 'Tap the mic and try again, or type your answer instead.');
       }
       return;
     }
@@ -344,9 +502,47 @@ export default function InterviewSessionScreen({ navigation, route }) {
     opacity: interstitial.value,
   }));
 
-  if (terminated) {
+  const handlePlaybackDone = useCallback(() => setAvatarState('listening'), []);
+
+  if (!sessionId) {
     return (
       <View style={{ flex: 1, backgroundColor: colors.bg, alignItems: 'center', justifyContent: 'center', padding: spacing.xl }}>
+        <Text style={{ color: colors.text, fontSize: fontSize.lg, fontWeight: '600', textAlign: 'center' }}>
+          This interview could not be opened
+        </Text>
+        <TouchableOpacity
+          onPress={() => navigation.goBack()}
+          style={{ marginTop: spacing.xl, backgroundColor: colors.primary, borderRadius: radii.md, paddingHorizontal: spacing.xl, paddingVertical: 14 }}
+        >
+          <Text style={{ color: '#fff', fontWeight: '600' }}>Go back</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
+  if (completed) {
+    return (
+      <View
+        testID="interview-completed-screen"
+        style={{ flex: 1, backgroundColor: colors.bg, alignItems: 'center', justifyContent: 'center', padding: spacing.xl }}
+      >
+        <Text style={{ color: colors.text, fontSize: fontSize.xxl, fontWeight: '700', textAlign: 'center' }}>
+          Interview complete
+        </Text>
+        <Text style={{ color: colors.textMuted, fontSize: fontSize.md, textAlign: 'center', marginTop: spacing.md }}>
+          Generating your report. This takes a few moments.
+        </Text>
+        <ActivityIndicator color={colors.primary} style={{ marginTop: spacing.xl }} />
+      </View>
+    );
+  }
+
+  if (terminated) {
+    return (
+      <View
+        testID="interview-terminated-screen"
+        style={{ flex: 1, backgroundColor: colors.bg, alignItems: 'center', justifyContent: 'center', padding: spacing.xl }}
+      >
         <Text style={{ color: colors.destructive, fontSize: fontSize.xxl, fontWeight: '700', textAlign: 'center' }}>
           Interview ended
         </Text>
@@ -378,14 +574,14 @@ export default function InterviewSessionScreen({ navigation, route }) {
           <Text style={{ color: colors.textMuted, fontSize: fontSize.sm }}>
             {minutesRemaining != null ? `${Math.max(0, Math.round(minutesRemaining))} min left` : ''}
           </Text>
-          <TouchableOpacity onPress={confirmEnd} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+          <TouchableOpacity onPress={confirmEnd} disabled={ending} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, opacity: ending ? 0.4 : 1 }}>
             <LogOut color={colors.destructive} size={16} />
             <Text style={{ color: colors.destructive, fontSize: fontSize.sm }}>End</Text>
           </TouchableOpacity>
         </View>
 
         {!!warningBanner && (
-          <View style={{ backgroundColor: colors.warning + '30', borderColor: colors.warning, borderWidth: 1, marginHorizontal: spacing.md, borderRadius: radii.md, padding: spacing.sm }}>
+          <View testID="interview-warning-banner" style={{ backgroundColor: colors.warning + '30', borderColor: colors.warning, borderWidth: 1, marginHorizontal: spacing.md, borderRadius: radii.md, padding: spacing.sm }}>
             <Text style={{ color: colors.warning, fontSize: fontSize.sm, fontWeight: '600' }}>{warningBanner}</Text>
           </View>
         )}
@@ -396,7 +592,7 @@ export default function InterviewSessionScreen({ navigation, route }) {
             <PlaybackAmplitudeBridge
               player={activePlayer}
               onIntensity={setTalkIntensity}
-              onDone={() => setAvatarState('listening')}
+              onDone={handlePlaybackDone}
             />
           )}
           <View style={{ position: 'absolute', top: 8, right: spacing.md, width: 90, height: 120 }}>
@@ -422,6 +618,9 @@ export default function InterviewSessionScreen({ navigation, route }) {
           contentContainerStyle={{ padding: spacing.md, gap: spacing.md }}
           renderItem={({ item }) => <TurnBubble message={item} />}
           ListFooterComponent={busy ? <ThinkingIndicator /> : null}
+          ListEmptyComponent={
+            <OpeningState loading={openingLoading} error={openingError} onRetry={beginOpening} />
+          }
         />
 
         <View style={{ borderTopWidth: 1, borderColor: colors.border, padding: spacing.md, paddingBottom: Math.max(insets.bottom, spacing.md), flexDirection: 'row', alignItems: 'center', gap: 10 }}>
@@ -431,22 +630,23 @@ export default function InterviewSessionScreen({ navigation, route }) {
             placeholder="Type your answer..."
             placeholderTextColor={colors.textDim}
             multiline
-            editable={!busy}
+            editable={!busy && !ending}
             style={{ flex: 1, maxHeight: 100, borderWidth: 1, borderColor: colors.border, borderRadius: radii.md, backgroundColor: colors.card, color: colors.text, paddingHorizontal: 14, paddingVertical: 10 }}
             testID="interview-text-input"
           />
           {inputText.trim() ? (
-            <TouchableOpacity onPress={submitText} disabled={busy} style={{ padding: 12, borderRadius: radii.md, backgroundColor: colors.primary }}>
+            <TouchableOpacity onPress={submitText} disabled={busy || ending} testID="interview-send-btn" style={{ padding: 12, borderRadius: radii.md, backgroundColor: colors.primary, opacity: busy || ending ? 0.5 : 1 }}>
               <Send color="#fff" size={18} />
             </TouchableOpacity>
           ) : (
             <TouchableOpacity
               onPress={toggleRecording}
-              disabled={busy}
+              disabled={busy || ending}
               testID="interview-mic-fab"
               style={{
                 height: 52, width: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center',
                 backgroundColor: isRecording ? colors.destructive : colors.primary,
+                opacity: busy || ending ? 0.5 : 1,
               }}
             >
               {isRecording ? <Square color="#fff" size={20} fill="#fff" /> : <Mic color="#fff" size={22} />}
@@ -478,14 +678,45 @@ function PlaybackAmplitudeBridge({ player, onIntensity, onDone }) {
     onIntensity(Math.min(1, peak * 3));
   });
 
+  // Once per clip: without this guard every later render would report "done"
+  // again and overwrite the avatar's thinking / warning state.
+  const doneForRef = useRef(null);
   useEffect(() => {
-    if (status && !status.playing && status.currentTime > 0) {
+    if (status && !status.playing && status.currentTime > 0 && doneForRef.current !== player) {
+      doneForRef.current = player;
       onIntensity(0);
       onDone();
     }
-  }, [status, onIntensity, onDone]);
+  }, [status, player, onIntensity, onDone]);
 
   return null;
+}
+
+function OpeningState({ loading, error, onRetry }) {
+  if (error) {
+    return (
+      <View style={{ alignItems: 'center', paddingVertical: spacing.xl, gap: spacing.md }} testID="interview-opening-error">
+        <Text style={{ color: colors.textMuted, fontSize: fontSize.sm, textAlign: 'center' }}>
+          We couldn't reach your interviewer.
+        </Text>
+        <TouchableOpacity
+          onPress={onRetry}
+          testID="interview-opening-retry-btn"
+          style={{ backgroundColor: colors.primary, borderRadius: radii.md, paddingHorizontal: spacing.xl, paddingVertical: 10 }}
+        >
+          <Text style={{ color: '#fff', fontWeight: '600' }}>Try again</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: spacing.xl }}>
+      {loading && <ActivityIndicator size="small" color={colors.primary} />}
+      <Text style={{ color: colors.textMuted, fontSize: fontSize.sm }}>
+        {loading ? 'The interviewer is joining…' : 'Tap the mic to reply, or type your answer.'}
+      </Text>
+    </View>
+  );
 }
 
 function ThinkingIndicator() {

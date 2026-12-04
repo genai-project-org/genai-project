@@ -7,8 +7,11 @@
  * no real network calls from tests).
  */
 import React from 'react';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react-native';
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react-native';
+import { Provider } from 'react-redux';
+import { configureStore } from '@reduxjs/toolkit';
 import WalletScreen from '../WalletScreen';
+import uiReducer from '../../store/slices/uiSlice';
 import api from '../../api';
 
 jest.mock('../../api', () => ({
@@ -20,6 +23,18 @@ function makeNavigation() {
   return { navigate: jest.fn(), toggleDrawer: jest.fn() };
 }
 
+// The screen mirrors the loaded balance into the drawer's credit counter
+// (ui.walletBalance), so it needs a store.
+let store;
+function renderWallet(navigation = makeNavigation()) {
+  store = configureStore({ reducer: { ui: uiReducer } });
+  return render(
+    <Provider store={store}>
+      <WalletScreen navigation={navigation} />
+    </Provider>
+  );
+}
+
 describe('WalletScreen', () => {
   beforeEach(() => {
     api.get.mockReset();
@@ -29,7 +44,7 @@ describe('WalletScreen', () => {
     // Never resolves within this test — asserts the pre-load render.
     api.get.mockReturnValue(new Promise(() => {}));
 
-    render(<WalletScreen navigation={makeNavigation()} />);
+    renderWallet();
 
     expect(screen.getByText('—')).toBeTruthy();
   });
@@ -54,11 +69,48 @@ describe('WalletScreen', () => {
       throw new Error(`unexpected path ${path}`);
     });
 
-    render(<WalletScreen navigation={makeNavigation()} />);
+    renderWallet();
 
     await waitFor(() => expect(screen.getByText('1,234')).toBeTruthy());
     expect(screen.getByText('Purchased')).toBeTruthy();
     expect(screen.getByText('1,109')).toBeTruthy();
+    expect(store.getState().ui.walletBalance).toBe(1234.9);
+  });
+
+  it('reloads when the screen regains focus (e.g. after a recharge) and names Razorpay, not the stores', async () => {
+    api.get.mockImplementation((path) => {
+      if (path === '/wallet/') return Promise.resolve({ data: { total: 10 } });
+      return Promise.resolve({ data: { items: [] } });
+    });
+    const listeners = {};
+    const navigation = {
+      ...makeNavigation(),
+      addListener: jest.fn((event, cb) => { listeners[event] = cb; return jest.fn(); }),
+    };
+
+    renderWallet(navigation);
+    await waitFor(() => expect(screen.getByText('10')).toBeTruthy());
+    expect(screen.getByTestId('wallet-provider-note').props.children.join('')).toMatch(/Razorpay/);
+    expect(screen.getByTestId('wallet-provider-note').props.children.join('')).not.toMatch(/App Store|Google Play/);
+
+    api.get.mockImplementation((path) => {
+      if (path === '/wallet/') return Promise.resolve({ data: { total: 2010 } });
+      return Promise.resolve({ data: { items: [] } });
+    });
+    await act(async () => { listeners.focus(); });
+
+    await waitFor(() => expect(screen.getByText('2,010')).toBeTruthy());
+  });
+
+  it('does not crash on an unexpected wallet / transactions payload', async () => {
+    api.get.mockImplementation((path) => {
+      if (path === '/wallet/') return Promise.resolve({ data: { total: 'oops', daily_credits: null } });
+      return Promise.resolve({ data: {} });
+    });
+
+    renderWallet();
+
+    await waitFor(() => expect(screen.getByText('No transactions yet')).toBeTruthy());
   });
 
   it('shows an empty state when there are no transactions', async () => {
@@ -67,7 +119,7 @@ describe('WalletScreen', () => {
       return Promise.resolve({ data: { items: [] } });
     });
 
-    render(<WalletScreen navigation={makeNavigation()} />);
+    renderWallet();
 
     await waitFor(() => expect(screen.getByText('No transactions yet')).toBeTruthy());
   });
@@ -85,7 +137,7 @@ describe('WalletScreen', () => {
       });
     });
 
-    render(<WalletScreen navigation={makeNavigation()} />);
+    renderWallet();
 
     await waitFor(() => expect(screen.getByText('Referral bonus')).toBeTruthy());
     expect(screen.getByText('+50')).toBeTruthy();
@@ -98,7 +150,7 @@ describe('WalletScreen', () => {
     api.get.mockResolvedValue({ data: { total: 0, items: [] } });
     const navigation = makeNavigation();
 
-    render(<WalletScreen navigation={navigation} />);
+    renderWallet(navigation);
 
     await waitFor(() => expect(api.get).toHaveBeenCalledWith('/wallet/'));
     fireEvent.press(screen.getByText('Recharge wallet →'));

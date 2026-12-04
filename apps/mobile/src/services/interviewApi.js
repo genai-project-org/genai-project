@@ -61,6 +61,29 @@ export function listSessions(limit = 20) {
   return api.get('/interview/sessions', { params: { limit } }).then((r) => r.data);
 }
 
+/**
+ * Asks the interviewer for the opening greeting + first question and starts
+ * the clock. Idempotent server-side: calling it again for a session that has
+ * already started (e.g. when resuming) replays the existing opening instead of
+ * generating a new one. Returns the same shape as a turn:
+ * `{ interviewer_text, interviewer_audio_base64, session_status, round,
+ * minutes_remaining, warning_count, interviewer }`.
+ */
+export function startSession(sessionId) {
+  return api
+    .post(`/interview/sessions/${sessionId}/start`, null, { timeout: 60000 })
+    .then((r) => r.data);
+}
+
+/**
+ * Acknowledges the blocking second proctoring warning. The server paused the
+ * round clock when that warning was issued; this resumes it and returns
+ * `{ session_status, round, minutes_remaining }`.
+ */
+export function acknowledgeWarning(sessionId) {
+  return api.post(`/interview/sessions/${sessionId}/acknowledge`).then((r) => r.data);
+}
+
 export function getSessionStatus(sessionId) {
   return api.get(`/interview/sessions/${sessionId}/status`).then((r) => r.data);
 }
@@ -104,6 +127,8 @@ export function submitTurn(sessionId, { modality, text = '', audio = null }) {
  * `evidence` (optional) is a `{ uri, name, type }` short video clip.
  * The server is authoritative on warning_count/terminated — callers must
  * only update UI from this response, never optimistically.
+ * The response also carries `warning_text` and `warning_audio_base64` (WAV):
+ * the strict warning spoken in the interviewer's own voice.
  */
 export function reportViolation(sessionId, { type, detectedAt, evidence = null }) {
   const form = new FormData();

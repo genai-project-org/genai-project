@@ -9,6 +9,7 @@ import {
   saveResumeProfileFile,
   saveResumeProfileText,
   createSession,
+  listSessions,
 } from '../services/interviewApi';
 import { setEntitlement, setActiveSession } from '../store/slices/interviewSlice';
 import ScreenHeader from '../components/ScreenHeader';
@@ -162,8 +163,32 @@ export default function InterviewSetupScreen({ navigation }) {
         Alert.alert('No sessions left', 'Buy an Interview Pack to start a new Mock Interview.');
         navigation.goBack();
       } else if (status === 409) {
-        Alert.alert('Interview already in progress', 'You already have an active session. Resume it from the Mock Interviews home screen.');
-        navigation.goBack();
+        // An unfinished session already exists: offer a one-tap way back into it.
+        let activeSession = null;
+        try {
+          const hist = await listSessions(5);
+          activeSession = (Array.isArray(hist?.items) ? hist.items : []).find((x) =>
+            ['created', 'technical_in_progress', 'behavioral_in_progress'].includes(x?.status));
+        } catch {
+          // Fall through to the plain message.
+        }
+        const detail = err.response?.data?.detail;
+        const message = typeof detail === 'string' && detail ? detail : 'You already have an active interview.';
+        if (activeSession?.id) {
+          Alert.alert('Interview already in progress', `${message} Resume it to continue.`, [
+            { text: 'Not now', style: 'cancel', onPress: () => navigation.goBack() },
+            {
+              text: 'Resume',
+              onPress: () => {
+                dispatch(setActiveSession({ id: activeSession.id, topic: activeSession.topic, phase: 'live' }));
+                navigation.replace('InterviewSession', { sessionId: activeSession.id });
+              },
+            },
+          ]);
+        } else {
+          Alert.alert('Interview already in progress', `${message} Resume it from the Mock Interviews home screen.`);
+          navigation.goBack();
+        }
       } else if (status === 400) {
         Alert.alert('Not available on this pack', err.response?.data?.detail || err.response?.data || 'That combination isn’t allowed by the selected pack.');
       } else {

@@ -9,10 +9,13 @@
 import React from 'react';
 import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react-native';
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react-native';
+import * as WebBrowser from 'expo-web-browser';
 import InterviewHomeScreen from '../InterviewHomeScreen';
 import interviewReducer from '../../store/slices/interviewSlice';
 import * as interviewApi from '../../services/interviewApi';
+import api from '../../api';
+import { CHECKOUT_POLL } from '../../services/razorpayCheckout';
 
 jest.mock('../../services/interviewApi');
 jest.mock('../../api', () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn() } }));
@@ -29,9 +32,19 @@ function renderWithStore(navigation = { navigate: jest.fn(), toggleDrawer: jest.
 }
 
 describe('InterviewHomeScreen', () => {
+  const realPoll = { ...CHECKOUT_POLL };
+
   beforeEach(() => {
     jest.clearAllMocks();
+    CHECKOUT_POLL.attempts = 2;
+    CHECKOUT_POLL.intervalMs = 0;
+    api.get.mockImplementation((path) => {
+      if (path === '/payments/fx-rate') return Promise.resolve({ data: { rate: 85 } });
+      return Promise.reject(new Error(`unexpected GET ${path}`));
+    });
   });
+
+  afterAll(() => Object.assign(CHECKOUT_POLL, realPoll));
 
   it('shows entitlement (aggregate + per-grant), session history and packs once loaded', async () => {
     interviewApi.getEntitlement.mockResolvedValue({
@@ -111,5 +124,87 @@ describe('InterviewHomeScreen', () => {
     fireEvent.press(screen.getByTestId('interview-start-btn'));
 
     expect(navigation.navigate).toHaveBeenCalledWith('InterviewSetup');
+  });
+
+  describe('buying an interview pack (Razorpay hosted link)', () => {
+    const pack = { slug: 'starter', name: 'Starter Pack', price: 19, sessions_included: 3, is_popular: true };
+
+    function mockCatalog() {
+      interviewApi.getEntitlement.mockResolvedValue({ sessions_remaining: 0, grants: [] });
+      interviewApi.listSessions.mockResolvedValue({ items: [] });
+      interviewApi.listInterviewPacks.mockResolvedValue({ items: [pack] });
+    }
+
+    function mockPayment(status) {
+      api.post.mockResolvedValue({ data: { short_url: 'https://rzp.io/i/int', payment_link_id: 'plink_int', credits: 3 } });
+      api.get.mockImplementation((path) => {
+        if (path === '/payments/fx-rate') return Promise.resolve({ data: { rate: 85 } });
+        if (path === '/payments/razorpay/link-status/plink_int') return Promise.resolve({ data: status });
+        return Promise.reject(new Error(`unexpected GET ${path}`));
+      });
+      WebBrowser.openBrowserAsync.mockResolvedValue({ type: 'cancel' });
+    }
+
+    it('shows the INR equivalent next to the USD price', async () => {
+      mockCatalog();
+      renderWithStore();
+
+      await waitFor(() => expect(screen.getByText('$19.00')).toBeTruthy());
+      // ceil(19 * 85 / 100) * 100
+      await waitFor(() => expect(screen.getByText('₹1,700')).toBeTruthy());
+    });
+
+    it('orders with pack_kind "interview_sessions", confirms the link and reloads the entitlement', async () => {
+      mockCatalog();
+      mockPayment({ status: 'paid', credits: 3, balance: null });
+      renderWithStore();
+      await waitFor(() => expect(screen.getByTestId('buy-pack-starter')).toBeTruthy());
+      interviewApi.getEntitlement.mockResolvedValue({ sessions_remaining: 3, grants: [] });
+
+      await act(async () => { fireEvent.press(screen.getByTestId('buy-pack-starter')); });
+
+      await waitFor(() => expect(screen.getByTestId('payment-status-paid')).toBeTruthy());
+      expect(api.post).toHaveBeenCalledWith('/payments/razorpay/order', {
+        pack_slug: 'starter',
+        pack_kind: 'interview_sessions',
+      });
+      expect(WebBrowser.openBrowserAsync).toHaveBeenCalledWith('https://rzp.io/i/int', expect.any(Object));
+      expect(screen.getByText('3 mock interview sessions added to your account.')).toBeTruthy();
+      // Interview packs do not touch the credit wallet.
+      expect(api.get).not.toHaveBeenCalledWith('/wallet/');
+      expect(interviewApi.getEntitlement).toHaveBeenCalledTimes(2);
+      await waitFor(() => expect(screen.getByText('3')).toBeTruthy());
+    });
+
+    it('shows pending when the payment is not confirmed, and failed when the checkout was cancelled', async () => {
+      mockCatalog();
+      mockPayment({ status: 'created', credits: 3 });
+      renderWithStore();
+      await waitFor(() => expect(screen.getByTestId('buy-pack-starter')).toBeTruthy());
+
+      await act(async () => { fireEvent.press(screen.getByTestId('buy-pack-starter')); });
+      await waitFor(() => expect(screen.getByTestId('payment-status-pending')).toBeTruthy());
+      expect(interviewApi.getEntitlement).toHaveBeenCalledTimes(1);
+      fireEvent.press(screen.getByTestId('payment-status-close'));
+
+      mockPayment({ status: 'cancelled' });
+      await act(async () => { fireEvent.press(screen.getByTestId('buy-pack-starter')); });
+      await waitFor(() => expect(screen.getByTestId('payment-status-failed')).toBeTruthy());
+    });
+  });
+
+  it('resumes an in-progress session from the history list', async () => {
+    interviewApi.getEntitlement.mockResolvedValue({ sessions_remaining: 1, grants: [] });
+    interviewApi.listSessions.mockResolvedValue({
+      items: [{ id: 's9', topic: 'hld', status: 'technical_in_progress', created_at: '2026-01-01T00:00:00Z' }],
+    });
+    interviewApi.listInterviewPacks.mockResolvedValue({ items: null });
+
+    const { navigation } = renderWithStore();
+
+    await waitFor(() => expect(screen.getByText('hld')).toBeTruthy());
+    fireEvent.press(screen.getByText('hld'));
+
+    expect(navigation.navigate).toHaveBeenCalledWith('InterviewSession', { sessionId: 's9' });
   });
 });
