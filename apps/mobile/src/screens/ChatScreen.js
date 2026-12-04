@@ -34,6 +34,18 @@ import api, { API_BASE } from "../api";
 import { setWalletBalance } from "../store/slices/uiSlice";
 import { colors, spacing, fontSize, radii } from "../theme";
 import ReportButton from "../components/ReportButton";
+import WorkspaceTimeline from "../components/WorkspaceTimeline";
+import { MentionChips, MentionList } from "../components/MentionPicker";
+import { store } from "../store/store";
+import { postSSE } from "../services/sse";
+import {
+  activeMention,
+  extractMentions,
+  filterConnectors,
+  insertMention,
+  normalizeConnectors,
+  removeMention,
+} from "../services/connectors";
 
 export default function ChatScreen({ navigation, route }) {
   const insets = useSafeAreaInsets();
@@ -49,6 +61,13 @@ export default function ChatScreen({ navigation, route }) {
   const [models, setModels] = useState([]);
   const [selectedModel, setSelectedModel] = useState(null);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  // Workspace: connectors for @-mentions, and the live orchestration run of the reply in flight.
+  const [connectors, setConnectors] = useState([]);
+  const [caret, setCaret] = useState(null); // null = end of the draft
+  const [toolStatus, setToolStatus] = useState(null);
+  const [runNotice, setRunNotice] = useState(null);
+  const [runPlan, setRunPlan] = useState(null);
+  const [runSteps, setRunSteps] = useState([]);
   const scrollRef = useRef(null);
   const abortControllerRef = useRef(null);
   const { access_token } = useSelector((s) => s.auth);
@@ -76,16 +95,45 @@ export default function ChatScreen({ navigation, route }) {
       (async () => {
         try {
           const { data } = await api.get(`/chat/conversations/${initialId}`);
-          setMessages(data.messages);
+          // Saved replies carry their `plan`/`steps`, so MessageBubble re-renders the timeline.
+          setMessages(Array.isArray(data?.messages) ? data.messages : []);
         } catch {}
       })();
     }
   }, [initialId]);
 
+  useEffect(() => {
+    const load = () =>
+      api
+        .get("/mcp/connectors")
+        .then(({ data }) => setConnectors(normalizeConnectors(data)))
+        .catch(() => {});
+    load();
+    // Pick up a connector that was just connected on the Connectors screen.
+    return navigation?.addListener?.("focus", load);
+  }, [navigation]);
+
+  // "@query" being typed right before the caret. The caret comes from onSelectionChange,
+  // which can lag onChangeText by one event, hence the clamp.
+  const caretPos = Math.min(caret ?? input.length, input.length);
+  const mention = streaming ? null : activeMention(input, caretPos);
+  const mentionItems = mention ? filterConnectors(connectors, mention.query) : [];
+  const mentionedIds = extractMentions(input, connectors);
+
+  const pickMention = (c) => {
+    if (!mention) return;
+    const next = insertMention(input, mention, c);
+    setInput(next.text);
+    setCaret(next.caret);
+  };
+
+  const openConnector = (connectorId) =>
+    navigation.navigate("Connectors", connectorId ? { connect: connectorId } : undefined);
 
   useEffect(() => {
-    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 50);
-  }, [messages, streamText]);
+    const t = setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 50);
+    return () => clearTimeout(t);
+  }, [messages, streamText, runSteps, runPlan]);
 
   const pickImage = async () => {
     // Uses the Android 13+ system Photo Picker & iOS PHPicker — neither of
@@ -137,10 +185,15 @@ export default function ChatScreen({ navigation, route }) {
     }
     const sentAttachments = [...attachments];
     setInput("");
+    setCaret(null);
     setAttachments([]);
     setStreaming(true);
     setStreamText("");
     setMeta(null);
+    setToolStatus(null);
+    setRunNotice(null);
+    setRunPlan(null);
+    setRunSteps([]);
     const tmpMsg = {
       id: "u" + Date.now(),
       role: "user",
@@ -149,137 +202,132 @@ export default function ChatScreen({ navigation, route }) {
     };
     setMessages((m) => [...m, tmpMsg]);
 
-    try {
-      // const res = await fetch(`${API_BASE}/chat/stream`, {
-      //   method: "POST",
-      //   headers: {
-      //     "Content-Type": "application/json",
-      //     Authorization: `Bearer ${access_token}`,
-      //   },
-      //   body: JSON.stringify({
-      //     content: text,
-      //     conversation_id: conversationId,
-      //     attachments: sentAttachments,
-      //   }),
-      // });
-      // console.log(res);
+    // Accumulated from the SSE events below; committed as one assistant message at the end.
+    let finalText = "";
+    let finalMeta = null;
+    let finalPlan = null;
+    let errText = "";
+    let savedId = null;
+    const stepMap = new Map();
 
-      // if (!res.ok) {
-      //   const err = await res.json().catch(() => ({}));
-      //   throw new Error(err.detail || "Chat failed");
-      // }
-      // if (!res.body || !res.body.getReader) {
-      //   throw new Error("Streaming is not supported on this device.");
-      // }
+    const onEvent = (obj) => {
+      if (obj.type === "conversation") {
+        if (obj.conversation_id) setConversationId((cur) => cur || obj.conversation_id);
+        // Swap the optimistic id for the real one.
+        if (obj.user_message_id) {
+          setMessages((m) =>
+            m.map((x) => (x.id === tmpMsg.id ? { ...x, id: obj.user_message_id } : x))
+          );
+        }
+      } else if (obj.type === "meta") {
+        finalMeta = obj;
+        setMeta(obj);
+      } else if (obj.type === "delta") {
+        if (typeof obj.content === "string") {
+          finalText += obj.content;
+          setStreamText(finalText);
+          setToolStatus(null);
+        }
+      } else if (obj.type === "plan") {
+        finalPlan = { text: obj.text, items: Array.isArray(obj.items) ? obj.items : [] };
+        setRunPlan(finalPlan);
+      } else if (obj.type === "step") {
+        // Each step is re-sent as it moves pending -> running -> done/failed; keep the latest.
+        const { type: _type, ...step } = obj;
+        if (step.id != null) {
+          stepMap.set(step.id, step);
+          setRunSteps([...stepMap.values()]);
+        }
+      } else if (obj.type === "tool_status") {
+        // Transient "Using Slack..." status while a connected service is being called.
+        setToolStatus(typeof obj.message === "string" ? obj.message : null);
+      } else if (obj.type === "warn") {
+        if (typeof obj.message === "string") setRunNotice(obj.message);
+      } else if (obj.type === "error") {
+        errText = typeof obj.message === "string" ? obj.message : "Something went wrong.";
+      } else if (obj.type === "saved") {
+        savedId = obj.assistant_message_id || null;
+        // The stream carries the new balance, so no extra GET /wallet/ round trip.
+        if (typeof obj.balance === "number") dispatch(setWalletBalance(obj.balance));
+        else api.get("/wallet/").then((r) => dispatch(setWalletBalance(r.data.total))).catch(() => {});
+      }
+    };
 
-      // const reader = res.body.getReader();
-      // const decoder = new TextDecoder();
-      // let buffer = "";
-      // let finalText = "";
-      // let finalMeta = null;
-
-      // while (true) {
-      //   const { value, done } = await reader.read();
-      //   if (done) break;
-      //   buffer += decoder.decode(value, { stream: true });
-      //   const events = buffer.split("\n\n");
-      //   buffer = events.pop() || "";
-      //   for (const evt of events) {
-      //     if (!evt.startsWith("data:")) continue;
-      //     const payload = evt.replace(/^data:\s*/, "").trim();
-      //     if (payload === "[DONE]") continue;
-      //     try {
-      //       const obj = JSON.parse(payload);
-      //       if (obj.type === "conversation") {
-      //         if (!conversationId) setConversationId(obj.conversation_id);
-      //       } else if (obj.type === "meta") {
-      //         finalMeta = obj;
-      //         setMeta(obj);
-      //       } else if (obj.type === "delta") {
-      //         finalText += obj.content;
-      //         setStreamText(finalText);
-      //       } else if (obj.type === "error") {
-      //         Alert.alert("AI error", obj.message);
-      //       } else if (obj.type === "saved") {
-      //         api
-      //           .get("/wallet/")
-      //           .then((r) => dispatch(setWalletBalance(r.data.total)));
-      //       }
-      //     } catch {}
-      //   }
-      // }
-      // if (finalText) {
-      //   setMessages((m) => [
-      //     ...m,
-      //     {
-      //       id: "a" + Date.now(),
-      //       role: "assistant",
-      //       content: finalText,
-      //       model: finalMeta?.model,
-      //       provider: finalMeta?.provider,
-      //     },
-      //   ]);
-      // }
-      // setStreamText("");
-      // setMeta(null);
-
-      const controller = new AbortController();
-      abortControllerRef.current = controller;
-      const { data } = await api.post(
-        "/chat",
+    const commit = () => {
+      if (!finalText && stepMap.size > 0) {
+        finalText = errText || "The run ended before a final answer was produced.";
+      }
+      if (!finalText) return;
+      setMessages((m) => [
+        ...m,
         {
+          id: savedId || "a" + Date.now(),
+          role: "assistant",
+          content: finalText,
+          model: finalMeta?.model,
+          provider: finalMeta?.provider,
+          plan: finalPlan,
+          steps: [...stepMap.values()],
+        },
+      ]);
+    };
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const request = (token) =>
+      postSSE({
+        url: `${API_BASE}/chat/stream`,
+        token,
+        signal: controller.signal,
+        onEvent,
+        body: {
           content: text,
           conversation_id: conversationId,
           attachments: sentAttachments,
           model: selectedModel === "iema" ? undefined : selectedModel,
+          mentions: extractMentions(text, connectors),
         },
-        { signal: controller.signal }
-      );
+      });
 
-      if (!conversationId) {
-        setConversationId(data.conversation_id);
+    try {
+      try {
+        await request(access_token);
+      } catch (e) {
+        if (e?.status !== 401) throw e;
+        // Expired access token: this raw request bypasses the axios interceptor, so let a
+        // cheap axios call refresh it (or log the user out), then try once more.
+        await api.get("/wallet/");
+        await request(store.getState().auth.access_token);
       }
-
-      setMessages((m) => [
-        ...m,
-        {
-          id: "a" + Date.now(),
-          role: "assistant",
-          content: data.content,
-          model: data.model,
-          provider: data.provider,
-        },
-      ]);
-
-      dispatch(setWalletBalance((await api.get("/wallet/")).data.total));
+      commit();
+      if (errText && finalText !== errText) Alert.alert("AI error", errText);
     } catch (e) {
-      if (e?.code === "ERR_CANCELED") {
-        // User tapped Stop — no error, no assistant reply added.
+      if (e?.aborted) {
+        // User tapped Stop: keep whatever was already written, no error.
+        commit();
         return;
       }
-      const detail = e.response?.data?.detail;
-
-      let message = "Something went wrong. Please try again.";
-
-      if (typeof detail === "string") {
-        message = detail;
-      } else if (detail?.message) {
-        message = detail.message;
-
-        if (detail.resets_at) {
-          message += `\n\nResets at: ${new Date(
-            detail.resets_at
-          ).toLocaleString()}`;
-        }
-      } else if (e.response?.data?.message) {
-        message = e.response.data.message;
-      } else if (e.message) {
-        message = e.message;
+      if (e?.status === 402) {
+        // Out of credits is a prompt, not an error wall (same wording as the api.js interceptor).
+        Alert.alert(
+          "Time for a quick recharge",
+          "You need a few more credits for that. Add credits any time; they never expire.",
+          [
+            { text: "Not now", style: "cancel" },
+            { text: "Recharge", onPress: () => navigation.navigate("Billing") },
+          ]
+        );
+        return;
       }
-
-      Alert.alert("Chat error", message);
+      commit();
+      Alert.alert("Chat error", e?.message || "Something went wrong. Please try again.");
     } finally {
       setStreaming(false);
+      setStreamText("");
+      setMeta(null);
+      setToolStatus(null);
+      setRunPlan(null);
+      setRunSteps([]);
     }
   };
 
@@ -372,9 +420,17 @@ export default function ChatScreen({ navigation, route }) {
             </Text>
           </View>
         )}
-        {messages.map((m) => (
-          <MessageBubble key={m.id} message={m} />
+        {messages.map((m, i) => (
+          <MessageBubble key={m?.id ?? `m-${i}`} message={m || {}} onConnect={openConnector} />
         ))}
+        {streaming && (runPlan || runSteps.length > 0) && (
+          <WorkspaceTimeline plan={runPlan} steps={runSteps} live onConnect={openConnector} />
+        )}
+        {streaming && !!runNotice && (
+          <Text style={{ color: colors.warning, fontSize: fontSize.xs }} testID="chat-run-notice">
+            {runNotice}
+          </Text>
+        )}
         {streaming && streamText.length > 0 && (
           <MessageBubble
             message={{
@@ -388,12 +444,20 @@ export default function ChatScreen({ navigation, route }) {
         {streaming && !streamText && (
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             <ActivityIndicator size="small" color={colors.primary} />
-            <Text style={{ color: colors.textMuted }}>
-              {meta ? `Streaming from ${meta.model}...` : "Thinking..."}
+            <Text style={{ color: colors.textMuted, flexShrink: 1 }} testID="chat-status">
+              {toolStatus || (meta?.model ? `Streaming from ${meta.model}...` : "Thinking...")}
             </Text>
           </View>
         )}
       </ScrollView>
+
+      {/* Workspace: connector picker while typing "@...", and the mentions already in the draft */}
+      <MentionList items={mentionItems} onPick={pickMention} />
+      <MentionChips
+        ids={mentionedIds}
+        connectors={connectors}
+        onRemove={(c) => setInput((v) => removeMention(v, c))}
+      />
 
       {/* Attachments preview */}
       {attachments.length > 0 && (
@@ -586,7 +650,8 @@ export default function ChatScreen({ navigation, route }) {
         <TextInput
           value={input}
           onChangeText={setInput}
-          placeholder="Message IEMA.ai..."
+          onSelectionChange={(e) => setCaret(e?.nativeEvent?.selection?.end ?? null)}
+          placeholder="Message IEMA.ai... type @ to use an app"
           placeholderTextColor={colors.textDim}
           multiline
           style={{
@@ -728,9 +793,13 @@ const mdStyles = {
   },
 };
 
-function MessageBubble({ message }) {
+function MessageBubble({ message, onConnect }) {
   const [reported, setReported] = React.useState(false);
   const isUser = message.role === "user";
+  const hasTimeline =
+    !isUser &&
+    ((Array.isArray(message.plan?.items) && message.plan.items.length > 0) ||
+      (Array.isArray(message.steps) && message.steps.length > 0));
   return (
     <View
       style={{
@@ -774,6 +843,8 @@ function MessageBubble({ message }) {
                 padding: 12,
               }
             : { padding: 4 }),
+          // A reply with a Workspace timeline takes the full row so the timeline is readable.
+          ...(hasTimeline ? { flex: 1 } : null),
         }}
       >
         {message.attachments && message.attachments.length > 0 && (
@@ -800,7 +871,12 @@ function MessageBubble({ message }) {
             ))}
           </View>
         )}
-        <Markdown style={mdStyles} rules={markdownRules}>{message.content}</Markdown>
+        {hasTimeline && (
+          <WorkspaceTimeline plan={message.plan} steps={message.steps} onConnect={onConnect} />
+        )}
+        <Markdown style={mdStyles} rules={markdownRules}>
+          {typeof message.content === "string" ? message.content : ""}
+        </Markdown>
 
         {!isUser && message.model && (
           <>
