@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { View, Text, ScrollView, RefreshControl } from 'react-native';
 import { Wallet as WalletIcon, ArrowUpRight, Gift, Sparkles, Users, ShoppingCart, TrendingDown } from 'lucide-react-native';
+import { useDispatch } from 'react-redux';
 import api from '../api';
+import { paymentProviderNote } from '../config/payments';
+import { setWalletBalance } from '../store/slices/uiSlice';
 import ScreenHeader from '../components/ScreenHeader';
 import { Card, Button } from '../components/UI';
 import { colors, spacing, fontSize, radii } from '../theme';
@@ -10,16 +13,24 @@ export default function WalletScreen({ navigation }) {
   const [wallet, setWallet] = useState(null);
   const [txs, setTxs] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
+  const dispatch = useDispatch();
 
   const load = async () => {
     setRefreshing(true);
     try {
       const [w, t] = await Promise.all([api.get('/wallet/'), api.get('/wallet/transactions')]);
-      setWallet(w.data);
-      setTxs(t.data.items);
+      setWallet(w.data && typeof w.data === 'object' ? w.data : null);
+      setTxs(Array.isArray(t.data?.items) ? t.data.items : []);
+      if (Number.isFinite(Number(w.data?.total))) dispatch(setWalletBalance(Number(w.data.total)));
     } catch {} finally { setRefreshing(false); }
   };
   useEffect(() => { load(); }, []);
+  // Drawer screens stay mounted, so reload whenever the wallet comes back into
+  // view (e.g. right after a recharge on the Billing screen).
+  useEffect(() => {
+    const unsubscribe = navigation?.addListener?.('focus', () => { load(); });
+    return typeof unsubscribe === 'function' ? unsubscribe : undefined;
+  }, [navigation]);
 
   const buckets = wallet ? [
     { key: 'welcome', label: 'Welcome', value: wallet.welcome_credits, Icon: Gift },
@@ -37,10 +48,13 @@ export default function WalletScreen({ navigation }) {
         <Card>
           <Text style={{ color: colors.textDim, fontSize: fontSize.xs, textTransform: 'uppercase', letterSpacing: 1.2 }}>Total balance</Text>
           <Text style={{ color: colors.text, fontSize: 44, fontWeight: '600', marginTop: 4, letterSpacing: -1.5 }}>
-            {wallet ? Math.floor(wallet.total).toLocaleString() : '—'}
+            {wallet ? Math.floor(Number(wallet.total) || 0).toLocaleString() : '—'}
           </Text>
           <Text style={{ color: colors.textMuted, fontSize: fontSize.sm, marginTop: 4 }}>credits available</Text>
           <Button title="Recharge wallet →" style={{ marginTop: spacing.lg }} onPress={() => navigation.navigate('Billing')} />
+          <Text style={{ color: colors.textDim, fontSize: fontSize.xs, marginTop: spacing.sm }} testID="wallet-provider-note">
+            Credits never expire. {paymentProviderNote()}
+          </Text>
         </Card>
 
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }}>
@@ -50,7 +64,7 @@ export default function WalletScreen({ navigation }) {
                 <Icon color={colors.primary} size={14} />
                 <Text style={{ color: colors.textDim, fontSize: fontSize.xs, textTransform: 'uppercase', letterSpacing: 1 }}>{label}</Text>
               </View>
-              <Text style={{ color: colors.text, fontSize: fontSize.xl, fontWeight: '600', marginTop: 4 }}>{Math.floor(value).toLocaleString()}</Text>
+              <Text style={{ color: colors.text, fontSize: fontSize.xl, fontWeight: '600', marginTop: 4 }}>{Math.floor(Number(value) || 0).toLocaleString()}</Text>
             </View>
           ))}
         </View>

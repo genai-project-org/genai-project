@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { View, Text, ScrollView, ActivityIndicator, Alert, TouchableOpacity } from 'react-native';
 import { useDispatch, useSelector } from 'react-redux';
-import * as WebBrowser from 'expo-web-browser';
 import { Mic, ChevronRight, Award } from 'lucide-react-native';
 import api from '../api';
+import PaymentStatusModal from '../components/PaymentStatus';
+import { providerFor } from '../config/payments';
+import useRazorpayCheckout from '../services/useRazorpayCheckout';
 import {
   getEntitlement,
   listSessions,
@@ -22,10 +24,10 @@ export default function InterviewHomeScreen({ navigation }) {
   const [sessions, setSessions] = useState([]);
   const [packs, setPacks] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [buying, setBuying] = useState(null);
+  const [fxRate, setFxRate] = useState(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) setLoading(true);
     try {
       const [entRes, sessRes, packsRes] = await Promise.allSettled([
         getEntitlement(),
@@ -33,8 +35,8 @@ export default function InterviewHomeScreen({ navigation }) {
         listInterviewPacks('usd'),
       ]);
       if (entRes.status === 'fulfilled') dispatch(setEntitlement(entRes.value));
-      if (sessRes.status === 'fulfilled') setSessions(sessRes.value.items || []);
-      if (packsRes.status === 'fulfilled') setPacks(packsRes.value.items || []);
+      if (sessRes.status === 'fulfilled') setSessions(asList(sessRes.value?.items));
+      if (packsRes.status === 'fulfilled') setPacks(asList(packsRes.value?.items).filter((p) => p && p.slug));
     } finally {
       setLoading(false);
     }
@@ -43,6 +45,24 @@ export default function InterviewHomeScreen({ navigation }) {
   useEffect(() => {
     load();
   }, [load]);
+
+  // INR equivalent next to the USD price, like the web app. Purely informative.
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      try {
+        const r = await api.get('/payments/fx-rate');
+        const rate = Number(r?.data?.rate);
+        if (live && Number.isFinite(rate) && rate > 0) setFxRate(rate);
+      } catch { /* the USD price is always shown */ }
+    })();
+    return () => { live = false; };
+  }, []);
+
+  // Interview packs are sold through a Razorpay hosted Payment Link
+  // (pack_kind "interview_sessions"); see src/config/payments.js.
+  const checkout = useRazorpayCheckout({ onPaid: () => load({ silent: true }) });
+  const buying = checkout.busyKey;
 
   const activeSession = sessions.find((s) => IN_PROGRESS_STATUSES.includes(s.status));
 
@@ -70,48 +90,21 @@ export default function InterviewHomeScreen({ navigation }) {
     navigation.navigate('InterviewSession', { sessionId: session.id });
   };
 
-  const openHostedCheckout = async (shortUrl, onSettled) => {
-    try {
-      const result = await WebBrowser.openBrowserAsync(shortUrl, {
-        dismissButtonStyle: 'close',
-        controlsColor: colors.primary,
-      });
-      if (result?.type === 'dismiss' || result?.type === 'cancel') {
-        await onSettled?.();
-      }
-    } catch (e) {
-      Alert.alert('Checkout error', String(e?.message || e));
-    }
+  const buyPack = (pack) => {
+    if (providerFor('interview_sessions') !== 'razorpay') return;
+    checkout.pay({
+      key: pack.slug,
+      path: '/payments/razorpay/order',
+      body: { pack_slug: pack.slug, pack_kind: 'interview_sessions' },
+      label: pack.name,
+      unit: 'sessions',
+    });
   };
 
-  const buyPack = async (pack) => {
-    setBuying(pack.slug);
-    try {
-      const { data } = await api.post('/payments/razorpay/order', {
-        pack_slug: pack.slug,
-        pack_kind: 'interview_sessions',
-      });
-      if (!data?.short_url) throw new Error('No checkout URL returned');
-      await openHostedCheckout(data.short_url, async () => {
-        try {
-          const { data: st } = await api.get(`/payments/razorpay/link-status/${data.payment_link_id}`);
-          if (st.status === 'paid') {
-            Alert.alert('Purchase successful', `${pack.sessions_included} interview session(s) added.`);
-            load();
-          } else if (st.status === 'cancelled' || st.status === 'expired') {
-            Alert.alert('Payment not completed', 'The checkout was cancelled or expired.');
-          } else {
-            Alert.alert('Payment pending', 'Your sessions will appear shortly. Pull to refresh.');
-          }
-        } catch {
-          Alert.alert('Verification pending', 'Please check back shortly.');
-        }
-      });
-    } catch (err) {
-      Alert.alert('Payment failed', err.response?.data?.detail || err.message || 'Try again');
-    } finally {
-      setBuying(null);
-    }
+  const inr = (usd) => {
+    const v = Number(usd);
+    if (!fxRate || !Number.isFinite(v)) return null;
+    return `₹${(Math.ceil((v * fxRate) / 100) * 100).toLocaleString('en-IN')}`;
   };
 
   if (loading) {
@@ -157,6 +150,11 @@ export default function InterviewHomeScreen({ navigation }) {
         {packs.length === 0 && (
           <Text style={{ color: colors.textMuted, fontSize: fontSize.sm }}>No packs available right now.</Text>
         )}
+        {packs.length > 0 && (
+          <Text style={{ color: colors.textDim, fontSize: fontSize.xs, marginTop: -6 }}>
+            Secure checkout by Razorpay. Prices are in USD; you are charged the INR equivalent.
+          </Text>
+        )}
         {packs.map((p) => (
           <View key={p.slug} style={cardStyle(p.is_popular)}>
             {p.is_popular && (
@@ -166,8 +164,11 @@ export default function InterviewHomeScreen({ navigation }) {
             )}
             <Text style={{ color: colors.textMuted, fontSize: fontSize.sm }}>{p.name}</Text>
             <Text style={{ color: colors.text, fontSize: 28, fontWeight: '600', marginTop: 4 }}>
-              ${Number(p.price).toFixed(2)}
+              ${Number.isFinite(Number(p.price)) ? Number(p.price).toFixed(2) : '—'}
             </Text>
+            {!!inr(p.price) && (
+              <Text style={{ color: colors.textMuted, fontSize: fontSize.sm }}>{inr(p.price)}</Text>
+            )}
             <Text style={{ color: colors.textMuted, marginTop: 2 }}>
               {p.sessions_included} interview session{p.sessions_included === 1 ? '' : 's'}
             </Text>
@@ -177,6 +178,7 @@ export default function InterviewHomeScreen({ navigation }) {
             <Button
               title={`Buy ${p.name}`}
               loading={buying === p.slug}
+              disabled={!!buying && buying !== p.slug}
               onPress={() => buyPack(p)}
               variant={p.is_popular ? 'primary' : 'outline'}
               style={{ marginTop: spacing.md }}
@@ -196,8 +198,10 @@ export default function InterviewHomeScreen({ navigation }) {
         {sessions.map((s) => (
           <TouchableOpacity
             key={s.id}
-            disabled={!s.final_report_id}
-            onPress={() => navigation.navigate('InterviewReport', { sessionId: s.id })}
+            disabled={!s.final_report_id && !IN_PROGRESS_STATUSES.includes(s.status)}
+            onPress={() => (s.final_report_id
+              ? navigation.navigate('InterviewReport', { sessionId: s.id })
+              : resumeSession(s))}
           >
             <Card style={{ flexDirection: 'row', alignItems: 'center' }}>
               <View
@@ -218,14 +222,18 @@ export default function InterviewHomeScreen({ navigation }) {
                   {statusLabel(s.status)} · {formatDate(s.created_at)}
                 </Text>
               </View>
-              {!!s.final_report_id && <ChevronRight color={colors.textMuted} size={18} />}
+              {(!!s.final_report_id || IN_PROGRESS_STATUSES.includes(s.status)) && <ChevronRight color={colors.textMuted} size={18} />}
             </Card>
           </TouchableOpacity>
         ))}
       </ScrollView>
+
+      <PaymentStatusModal payment={checkout.payment} onRecheck={checkout.recheck} onDismiss={checkout.dismiss} />
     </View>
   );
 }
+
+const asList = (v) => (Array.isArray(v) ? v : []);
 
 function statusLabel(status) {
   return {
