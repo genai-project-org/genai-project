@@ -8,6 +8,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react-nativ
 import PracticeScreen from '../PracticeScreen';
 import api from '../../api';
 import { syncWalletBalance } from '../../walletSync';
+import * as ImagePicker from 'expo-image-picker';
 
 jest.mock('../../api', () => ({
   __esModule: true,
@@ -257,6 +258,59 @@ describe('PracticeScreen', () => {
     });
     expect(screen.getByText('Good LRU.')).toBeTruthy();
     expect(syncWalletBalance).toHaveBeenCalledWith(85);
+  });
+
+  it('shows SQL sample tables, the result comparison and the editorial', async () => {
+    mockGets({
+      '/practice/problems/top-earners': () => Promise.resolve({
+        data: {
+          id: 'top-earners', title: 'Top Earners', difficulty: 'Medium', question_type: 'sql', description: 'Find them.',
+          tables: [{ name: 'employees', columns: ['id', 'salary'], rows: [[1, 100], [2, null]] }], order_sensitive: true,
+          starter_code: { sql: '-- write your query' }, languages: ['sql'], solution_writeup: 'Use ORDER BY.',
+          video_links: [{ video_id: 'v1', url: 'https://example.test/v1', title: 'Walkthrough', channel: 'SQL Tube', thumbnail: '' }],
+        },
+      }),
+    });
+    api.post.mockResolvedValue({
+      data: {
+        results: [{ passed: false, columns: ['id'], actual_rows: [[2]], expected_rows: [[1]], order_sensitive: true }],
+        passed_count: 0, total: 1, all_passed: false,
+      },
+    });
+    renderScreen({ problemId: 'top-earners' });
+    await waitFor(() => expect(screen.getByTestId('practice-sql-tables')).toBeTruthy());
+    expect(screen.getByText('NULL')).toBeTruthy();
+
+    fireEvent.press(screen.getByTestId('practice-tab-solution'));
+    expect(screen.getByText('Use ORDER BY.')).toBeTruthy();
+    expect(screen.getByText('Walkthrough')).toBeTruthy();
+
+    fireEvent.press(screen.getByTestId('practice-tab-code'));
+    expect(screen.queryByTestId('practice-language-select')).toBeNull();
+    fireEvent.press(screen.getByTestId('practice-run-btn'));
+    await waitFor(() => expect(screen.getByTestId('practice-sql-results')).toBeTruthy());
+    expect(api.post).toHaveBeenCalledWith('/practice/problems/top-earners/run', { code: '-- write your query', language: 'sql' });
+    expect(screen.getByText('Incorrect')).toBeTruthy();
+    expect(screen.getByText('Expected result')).toBeTruthy();
+  });
+
+  it('attaches a diagram photo to a design answer that supports one', async () => {
+    mockGets({
+      '/practice/problems/cache': () => Promise.resolve({ data: { ...DETAIL.cache, supports_diagram: true, supports_calculation: false } }),
+    });
+    ImagePicker.launchImageLibraryAsync.mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///d.jpg', base64: 'QUJD' }] });
+    api.post.mockResolvedValue({ data: { criteria: [], total_score: 3, max_total_score: 10, pct: 30, all_passed: false, credits_used: 15 } });
+    renderScreen({ problemId: 'cache' });
+    await waitFor(() => expect(screen.getByTestId('practice-design-diagram')).toBeTruthy());
+
+    fireEvent.press(screen.getByTestId('practice-design-diagram-pick'));
+    await waitFor(() => expect(screen.getByTestId('practice-design-diagram-remove')).toBeTruthy());
+    fireEvent.changeText(screen.getByTestId('practice-design-textarea'), 'Boxes and arrows.');
+    fireEvent.press(screen.getByTestId('practice-design-submit-btn'));
+    await waitFor(() => expect(screen.getByTestId('practice-design-result')).toBeTruthy());
+    expect(api.post).toHaveBeenCalledWith('/practice/problems/cache/submit-design', {
+      answer_text: 'Boxes and arrows.', diagram: { image_base64: 'QUJD' },
+    });
   });
 
   it('goes back to the problem bank from an open problem', async () => {
