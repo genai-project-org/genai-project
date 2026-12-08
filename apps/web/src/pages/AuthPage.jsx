@@ -17,7 +17,7 @@ const APPLE_SRC = 'https://appleid.cdn-apple.com/appleauth/static/jsapi/appleid/
 export default function AuthPage({ mode }) {
   const { pricing } = usePricing();
   const welcome = pricing ? fmtCredits(pricing.welcome_credits) : '';
-  const daily = pricing ? fmtCredits(pricing.daily_credits) : '';
+  const daily = pricing && pricing.daily_credits > 0 ? fmtCredits(pricing.daily_credits) : '';
   const isRegister = mode === 'register';
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -184,7 +184,9 @@ export default function AuthPage({ mode }) {
           <p className="mt-3 text-muted-foreground">12 intelligence modules — chat, career, resume, interviews, courses and more — with one credit wallet across web + mobile.</p>
           <div className="mt-8 grid grid-cols-3 gap-4 text-sm">
             <div><div className="font-display text-2xl font-medium">{welcome}</div><div className="text-xs text-muted-foreground">Welcome credits</div></div>
-            <div><div className="font-display text-2xl font-medium">{daily}</div><div className="text-xs text-muted-foreground">Daily free credits</div></div>
+            {daily
+              ? <div><div className="font-display text-2xl font-medium">{daily}</div><div className="text-xs text-muted-foreground">Daily free credits</div></div>
+              : <div><div className="font-display text-2xl font-medium">1</div><div className="text-xs text-muted-foreground">Wallet for everything</div></div>}
             <div><div className="font-display text-2xl font-medium">12</div><div className="text-xs text-muted-foreground">Modules</div></div>
           </div>
         </div>

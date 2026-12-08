@@ -49,7 +49,6 @@ async def list_models(user: User = Depends(get_current_user)):
         "description": m["description"],
         "default": (m["id"] == pref_id) if pref_id else m.get("default", False),
         "premium": bool(m.get("premium")),
-        "credits": model_credit_weight(m["id"]),
         "locked": bool(m.get("premium")) and not may_use_premium,
     } for m in MODEL_CATALOG]}
 

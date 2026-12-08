@@ -7,7 +7,9 @@ from db import wallets_col, transactions_col, now_iso, now_utc
 from models import Wallet, CreditTransaction
 
 WELCOME_CREDITS = float(os.environ.get("WELCOME_CREDITS", "100"))
-DAILY_CREDITS = float(os.environ.get("DAILY_CREDITS", "20"))
+# Free daily refill. 0 (the default) turns it off: no top-up, and leftover daily credits a user
+# already holds are left alone rather than clawed back.
+DAILY_CREDITS = float(os.environ.get("DAILY_CREDITS", "0"))
 
 # priority: welcome -> daily -> bonus -> referral -> promotional -> purchased
 DEDUCT_PRIORITY = ["welcome_credits", "daily_credits", "bonus_credits", "referral_credits", "promotional_credits", "purchased_credits"]
@@ -32,12 +34,15 @@ async def get_or_create_wallet(user_id: str) -> Wallet:
     wallet.id = str(result.inserted_id)
     # Log signup bonus
     await _log_transaction(user_id, WELCOME_CREDITS, wallet.total, "welcome", "signup_bonus", "Welcome bonus")
-    await _log_transaction(user_id, DAILY_CREDITS, wallet.total, "daily", "daily_refill", "Daily credit refill")
+    if DAILY_CREDITS > 0:
+        await _log_transaction(user_id, DAILY_CREDITS, wallet.total, "daily", "daily_refill", "Daily credit refill")
     return wallet
 
 
 async def _maybe_refill_daily(wallet: Wallet) -> Wallet:
     """Refill daily credits if last refill was on a previous UTC day."""
+    if DAILY_CREDITS <= 0:
+        return wallet
     now = now_utc()
     should_refill = True
     if wallet.last_daily_refill_at:

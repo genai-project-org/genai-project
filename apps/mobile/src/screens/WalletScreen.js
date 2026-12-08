@@ -34,7 +34,7 @@ export default function WalletScreen({ navigation }) {
 
   const buckets = wallet ? [
     { key: 'welcome', label: 'Welcome', value: wallet.welcome_credits, Icon: Gift },
-    { key: 'daily', label: 'Daily', value: wallet.daily_credits, Icon: Sparkles },
+    ...(wallet.daily_credits > 0 ? [{ key: 'daily', label: 'Daily', value: wallet.daily_credits, Icon: Sparkles }] : []),
     { key: 'bonus', label: 'Bonus', value: wallet.bonus_credits, Icon: Gift },
     { key: 'referral', label: 'Referral', value: wallet.referral_credits, Icon: Users },
     { key: 'purchased', label: 'Purchased', value: wallet.purchased_credits, Icon: ShoppingCart },

@@ -415,8 +415,7 @@ export default function ChatScreen({ navigation, route }) {
                 maxWidth: 320,
               }}
             >
-              Pick any model below. Messages cost 1 credit on everyday models and
-              more on advanced ones; images cost +3 each.
+              Pick any model below and start chatting.
             </Text>
           </View>
         )}
@@ -598,7 +597,6 @@ export default function ChatScreen({ navigation, route }) {
                         >
                           <Text style={{ color: colors.primary, fontSize: 10, fontWeight: "600" }}>
                             {item.locked ? "Unlocks with any purchase" : item.label}
-                            {item.credits > 1 ? ` · ${item.credits} credits` : ""}
                           </Text>
                         </View>
                       )}

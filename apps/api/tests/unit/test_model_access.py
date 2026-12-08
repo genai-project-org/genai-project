@@ -71,3 +71,23 @@ async def test_spend_multiplier_scales_the_charge():
     assert out["credits_used"] == ai_service.model_credit_weight("gpt-5.5")
     after = (await credit_service.get_or_create_wallet(uid)).total
     assert before - after == ai_service.model_credit_weight("gpt-5.5")
+
+
+async def test_no_daily_refill_when_daily_credits_is_zero(monkeypatch):
+    """With the refill off, a new wallet gets only welcome credits, and a wallet that still
+    holds old daily credits keeps them (no claw-back) but is never topped up again."""
+    monkeypatch.setattr(credit_service, "DAILY_CREDITS", 0.0)
+    uid = await _user()
+    w = await credit_service.get_or_create_wallet(uid)
+    assert w.daily_credits == 0 and w.welcome_credits == credit_service.WELCOME_CREDITS
+
+    await wallets_col.update_one({"user_id": uid}, {"$set": {"daily_credits": 7, "last_daily_refill_at": "2020-01-01T00:00:00+00:00"}})
+    w = await credit_service.get_or_create_wallet(uid)
+    assert w.daily_credits == 7  # untouched: not reset to 0, not refilled
+    assert await db["credit_transactions"].count_documents({"user_id": uid, "kind": "daily_refill"}) == 0
+
+
+async def test_models_endpoint_shape_has_no_price_field():
+    from routers import chat_routes
+    import inspect
+    assert '"credits"' not in inspect.getsource(chat_routes.list_models)

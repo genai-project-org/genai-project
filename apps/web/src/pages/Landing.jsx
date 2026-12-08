@@ -78,7 +78,7 @@ const MODULES = [
 export default function Landing() {
   const { pricing } = usePricing();
   const welcome = pricing ? fmtCredits(pricing.welcome_credits) : null;
-  const daily = pricing ? fmtCredits(pricing.daily_credits) : null;
+  const daily = pricing && pricing.daily_credits > 0 ? fmtCredits(pricing.daily_credits) : null;
 
   return (
     <div className="min-h-screen bg-background text-foreground overflow-x-hidden">
@@ -199,7 +199,7 @@ export default function Landing() {
             <h2 className="font-display text-3xl sm:text-4xl font-medium tracking-tight">One wallet. Every module.</h2>
             {pricing && (
               <p className="mt-3 text-muted-foreground">
-                {welcome} free credits to start + {daily} every day. Recharge only when you need more. No subscriptions.
+                {welcome} free credits to start{daily ? ` + ${daily} every day` : ''}. Recharge only when you need more. No subscriptions.
               </p>
             )}
           </div>
