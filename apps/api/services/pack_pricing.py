@@ -58,37 +58,14 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         {"key": "turbo", "name": "Turbo", "usd": 49.99, "bonus_pct": 8, "description": "Heavy users"},
         {"key": "titan", "name": "Titan", "usd": 99.99, "bonus_pct": 10, "description": "Teams & creators"},
     ],
-    "specialised": {"enabled": True, "tier_usd": 9.99, "bonus_pct": 5, "categories": None},
     "payg": {"min_usd": PAYG_HARD_MIN_USD, "max_usd": 2000.0, "step_usd": 5.0, "presets": [20, 50, 100]},
 }
-
-CATEGORY_LABELS = {
-    "chat": "Chat",
-    "studio": "Studio",
-    "career": "Career & Resume",
-    "counseling": "Counseling",
-    "builder": "Builder",
-    "interview": "Interview",
-    "hackathon": "Hackathon",
-    "contest": "Contest",
-}
-CATEGORY_BLURB = {
-    "chat": "AI workspace conversations",
-    "studio": "Image & video generation",
-    "career": "Resume analysis & learning paths",
-    "counseling": "Career, academic & wellness counseling",
-    "builder": "Code Builder projects",
-    "interview": "Mock interview sessions",
-    "hackathon": "Hackathon tooling",
-    "contest": "Contest entries",
-}
-
 
 # ------------------------------------------------------------------ pure helpers
 def merge_config(base: Dict[str, Any], patch: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     out = copy.deepcopy(base)
     for k, v in (patch or {}).items():
-        if k in ("commissions_pct", "payg", "specialised", "provider_cost_usd_per_credit") and isinstance(v, dict):
+        if k in ("commissions_pct", "payg", "provider_cost_usd_per_credit") and isinstance(v, dict):
             out[k] = {**out.get(k, {}), **v}
         elif v is not None or k in ("cost_per_credit_override",):
             out[k] = v
@@ -205,15 +182,6 @@ def _credits_for(price: float, base_cpu: int, bonus_pct: float, cost: float, wor
     return {"base": base, "bonus": total - base, "total": total}
 
 
-def _category_stats(catalog: List[Dict[str, Any]], total_credits: int) -> List[Dict[str, Any]]:
-    out = []
-    for s in sorted((x for x in catalog if float(x.get("credit_cost", 0)) > 0),
-                    key=lambda x: float(x["credit_cost"])):
-        out.append({"service_key": s["service_key"], "description": s.get("description", s["service_key"]),
-                    "units": int(total_credits // float(s["credit_cost"]))})
-    return out
-
-
 def compute_pricing(catalog: List[Dict[str, Any]], cfg: Dict[str, Any], fx_rate: float,
                     usage_credits_by_provider: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
     """Pure: catalog + config + fx -> full pricing table (packs, payg, per-service)."""
@@ -245,22 +213,6 @@ def compute_pricing(catalog: List[Dict[str, Any]], cfg: Dict[str, Any], fx_rate:
     for i, t in enumerate(cfg["tiers"]):
         packs.append(build(t["key"], t["name"], t["usd"], t["bonus_pct"], "general", None,
                            t.get("description", ""), i + 1, bool(t.get("popular"))))
-
-    sp = cfg["specialised"]
-    if sp.get("enabled"):
-        cats = {}
-        for s in catalog:
-            if float(s.get("credit_cost", 0)) > 0:
-                cats.setdefault(s.get("category") or "other", []).append(s)
-        wanted = sp.get("categories")
-        for j, cat in enumerate(sorted(cats)):
-            if wanted and cat not in wanted:
-                continue
-            label = CATEGORY_LABELS.get(cat, cat.title())
-            pk = build(f"{cat}", f"{label} Pack", float(sp["tier_usd"]), float(sp["bonus_pct"]),
-                       "specialised", cat, CATEGORY_BLURB.get(cat, f"{label} credits"), 100 + j)
-            pk["highlights"] = _category_stats(cats[cat], pk["total_credits"])[:4]
-            packs.append(pk)
 
     from services.pricing_engine import PROVIDER_COST_USD_PER_CREDIT
     pcosts = {**PROVIDER_COST_USD_PER_CREDIT, **(cfg.get("provider_cost_usd_per_credit") or {})}

@@ -54,7 +54,7 @@ const PRICING = {
   },
   packs: [
     { slug: 'surge', name: 'Surge', price_usd: 25, price_inr: 2150, credits: 2500, bonus_credits: 250, is_popular: true, kind: 'general', product_id: 'iema.pack.surge', highlights: [{ service_key: 'chat', units: 500, description: 'Chat messages' }] },
-    { slug: 'coder', name: 'Coder', price_usd: 40, credits: 4000, bonus_credits: 0, kind: 'specialised', product_id: 'iema.pack.coder' },
+    { slug: 'coder', name: 'Coder', price_usd: 40, credits: 4000, bonus_credits: 0, kind: 'general', product_id: 'iema.pack.coder' },
   ],
   store_products: [{ product_id: 'iema.pack.surge' }, { product_id: 'iema.pack.coder' }],
 };
@@ -112,7 +112,7 @@ describe('BillingScreen: razorpay mode', () => {
     expect(screen.getByText(/\+ 250 bonus/)).toBeTruthy();
     // A pack without price_inr derives it from fx_rate and the rounding step: 40 * 85 = 3400.
     expect(screen.getByText('₹3,400')).toBeTruthy();
-    expect(screen.getByText('Specialised packs')).toBeTruthy();
+    expect(screen.queryByText('Specialised packs')).toBeNull();
     // Pay-as-you-go: minimum, presets, credits and INR for the default preset ($20).
     expect(screen.getByText(/Minimum \$20\./)).toBeTruthy();
     expect(screen.getByTestId('payg-preset-20')).toBeTruthy();

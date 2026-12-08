@@ -71,16 +71,13 @@ def test_higher_target_margin_gives_fewer_credits_for_same_price():
     assert [p["price_usd"] for p in hi["packs"]] == [p["price_usd"] for p in lo["packs"]]
 
 
-def test_specialised_packs_come_from_the_catalog():
+def test_only_general_packs_are_generated():
+    """Credits work everywhere, so per-category "specialised" packs were identical duplicates
+    and were removed: every generated pack is a distinct general tier."""
     t = pp.compute_pricing(CATALOG, pp.DEFAULT_CONFIG, FX)
-    cats = {p["category"] for p in t["packs"] if p["kind"] == "specialised"}
-    assert {"chat", "studio", "builder", "career", "counseling"} <= cats
-    # a new catalog category (e.g. interview) gets its own pack with no code change
-    extra = CATALOG + [{"service_key": "interview_session", "credit_cost": 40, "provider": "anthropic",
-                        "category": "interview", "description": "Mock interview session"}]
-    t2 = pp.compute_pricing(extra, pp.DEFAULT_CONFIG, FX)
-    iv = next(p for p in t2["packs"] if p["category"] == "interview")
-    assert iv["highlights"][0]["units"] == iv["total_credits"] // 40
+    assert t["packs"] and all(p["kind"] == "general" for p in t["packs"])
+    prices = [p["price_usd"] for p in t["packs"]]
+    assert len(prices) == len(set(prices))
 
 
 def test_payg_minimum_is_20_usd_and_cannot_be_configured_lower():
@@ -206,7 +203,7 @@ def test_public_pricing_is_single_source_and_hides_margins(env):
     assert d["payg"]["min_usd"] == 20
     assert [x["usd"] for x in d["payg"]["presets"]] == [20, 50, 100]
     slugs = {p["slug"] for p in d["packs"]}
-    assert "starter-usd" not in slugs and {"spark", "surge", "titan", "studio"} <= slugs
+    assert "starter-usd" not in slugs and {"spark", "boost", "surge", "turbo", "titan"} == slugs
     assert all(p["product_id"].startswith("iema.pack.") for p in d["packs"])
     assert "margin_pct" not in r.text and "cost_per_credit" not in r.text
     assert len(d["store_products"]) == len(d["packs"])

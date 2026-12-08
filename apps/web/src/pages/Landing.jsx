@@ -224,7 +224,7 @@ export default function Landing() {
                 <div className="text-xs uppercase tracking-wider text-primary">Credit packs</div>
                 <div className="font-display text-2xl font-medium mt-1">Better value bundles</div>
                 <div className="mt-4 space-y-2">
-                  {pricing.packs.filter((x) => x.kind !== 'specialised').map((x) => (
+                  {pricing.packs.map((x) => (
                     <div key={x.slug} className="flex items-baseline justify-between text-sm">
                       <span className="font-medium">{x.name} <span className="text-muted-foreground">{fmtUsd(x.price_usd)}</span>
                         {x.is_popular && <span className="ml-2 text-[10px] uppercase tracking-wider bg-primary text-primary-foreground px-1.5 py-0.5 rounded-full">Popular</span>}
@@ -233,11 +233,6 @@ export default function Landing() {
                     </div>
                   ))}
                 </div>
-                {pricing.packs.some((x) => x.kind === 'specialised') && (
-                  <p className="text-xs text-muted-foreground mt-4">
-                    Plus specialised packs for {pricing.packs.filter((x) => x.kind === 'specialised').map((x) => x.name.replace(' Pack', '')).join(', ')}.
-                  </p>
-                )}
               </div>
             </div>
           )}

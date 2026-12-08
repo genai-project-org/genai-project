@@ -89,7 +89,6 @@ class ConfigPatch(BaseModel):
     provider_cost_usd_per_credit: Optional[Dict[str, float]] = None
     inr_round_step: Optional[int] = None
     tiers: Optional[list] = None
-    specialised: Optional[Dict[str, Any]] = None
     payg: Optional[Dict[str, Any]] = None
 
 

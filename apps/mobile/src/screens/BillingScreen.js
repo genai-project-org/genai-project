@@ -187,8 +187,7 @@ export default function BillingScreen({ navigation }) {
   }
 
   const packs = (pricing?.packs || []).filter((p) => p && p.slug);
-  const general = packs.filter((p) => p.kind !== 'specialised');
-  const specialised = packs.filter((p) => p.kind === 'specialised');
+  const general = packs;
   const packPrice = (p) => {
     if (nativeStore) {
       const sp = iapProducts.find((x) => x.id === p.product_id || x.productId === p.product_id);
@@ -292,18 +291,10 @@ export default function BillingScreen({ navigation }) {
           <>
             <Text style={sectionTitle}>Credit packs</Text>
             <Text style={sectionSub}>Bundles of the same credits with bonus value.</Text>
-            {general.length === 0 && specialised.length === 0 && (
+            {general.length === 0 && (
               <Text style={{ color: colors.textMuted, fontSize: fontSize.sm }}>No packs are available right now.</Text>
             )}
             {general.map(renderPack)}
-          </>
-        )}
-
-        {specialised.length > 0 && (
-          <>
-            <Text style={sectionTitle}>Specialised packs</Text>
-            <Text style={sectionSub}>Credits tuned for one kind of work. They still work everywhere.</Text>
-            {specialised.map(renderPack)}
           </>
         )}
 

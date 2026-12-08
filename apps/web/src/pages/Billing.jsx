@@ -12,7 +12,7 @@ import PaygCard from '@/components/PaygCard';
 import InvoiceList from '@/components/InvoiceList';
 
 // Two ways to add credits, one wallet: pay-as-you-go (any amount >= minimum) or a pack
-// (a better-value / specialised bundle of the same credits). No subscriptions, no plan walls.
+// (a better-value bundle of the same credits). No subscriptions, no plan walls.
 export default function Billing() {
   const { pricing, loading } = usePricing();
   const [buying, setBuying] = useState(null);
@@ -24,8 +24,7 @@ export default function Billing() {
   useEffect(() => { loadPricing(true).catch(() => {}); }, []);
 
   const packs = pricing?.packs || [];
-  const general = packs.filter((p) => p.kind !== 'specialised');
-  const specialised = packs.filter((p) => p.kind === 'specialised');
+  const general = packs;
 
   const applyCode = async () => {
     const c = code.trim();
@@ -144,16 +143,6 @@ export default function Billing() {
           </div>
           {applied && <p className="text-sm text-emerald-400 mb-4 -mt-2">Code <span className="font-medium">{applied}</span> applied.</p>}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">{general.map(renderPack)}</div>
-
-          {specialised.length > 0 && (
-            <>
-              <h2 className="font-display text-2xl font-medium mt-12">Specialised packs</h2>
-              <p className="text-sm text-muted-foreground mb-4">Credits tuned for one kind of work. They still work everywhere.</p>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4" data-testid="billing-specialised">
-                {specialised.map(renderPack)}
-              </div>
-            </>
-          )}
         </>
       )}
 
