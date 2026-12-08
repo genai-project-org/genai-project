@@ -24,9 +24,13 @@ MODEL_CATALOG = [
     {"id": "iema",                       "provider": None,        "name": "IEMA Knowledge Engine", "label": "Recommended", "description": "Smart auto-routing (recommended)", "credits": 1},
     # Anthropic
     {"id": "claude-haiku-4-5-20251001",  "provider": "anthropic", "name": "Claude Haiku 4.5",      "label": "Fast",     "description": "Quick everyday answers", "default": True, "credits": 1},
-    {"id": "claude-sonnet-4-5-20250929", "provider": "anthropic", "name": "Claude Sonnet 4.5",     "label": "Balanced", "description": "Deeper reasoning, still snappy", "premium": True, "credits": 3},
+    {"id": "claude-haiku-5-5",           "provider": "anthropic", "name": "Claude Haiku 5.5",      "label": "Fast",     "description": "Newest fast Claude model", "credits": 1},
+    {"id": "claude-sonnet-4-6",          "provider": "anthropic", "name": "Claude Sonnet 4.6",     "label": "Balanced", "description": "Deeper reasoning, still snappy", "premium": True, "credits": 3},
     {"id": "claude-sonnet-5",            "provider": "anthropic", "name": "Claude Sonnet 5",       "label": "Smart",    "description": "Near-flagship quality, Sonnet speed", "max_tokens": 32000, "premium": True, "credits": 5},
+    {"id": "claude-sonnet-5-5",          "provider": "anthropic", "name": "Claude Sonnet 5.5",     "label": "Smart",    "description": "Newest Sonnet: strong and quick", "max_tokens": 32000, "premium": True, "credits": 5},
     {"id": "claude-opus-5",              "provider": "anthropic", "name": "Claude Opus 5",         "label": "Flagship", "description": "Deepest reasoning & long context", "max_tokens": 32000, "premium": True, "credits": 10},
+    {"id": "claude-opus-5-5",            "provider": "anthropic", "name": "Claude Opus 5.5",       "label": "Flagship", "description": "Newest Opus for the hardest work", "max_tokens": 32000, "premium": True, "credits": 10},
+    {"id": "claude-fable-5-2",           "provider": "anthropic", "name": "Claude Fable 5.2",      "label": "Flagship", "description": "Anthropic's newest top model", "max_tokens": 32000, "premium": True, "credits": 10},
     # OpenAI
     {"id": "gpt-5.5",                    "provider": "openai",    "name": "GPT-5.5",               "label": "Flagship", "description": "OpenAI's most capable model", "premium": True, "credits": 10},
     {"id": "gpt-5.4",                    "provider": "openai",    "name": "GPT-5.4",               "label": "Smart",    "description": "Strong reasoning for complex work", "premium": True, "credits": 5},
