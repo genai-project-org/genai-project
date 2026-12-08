@@ -119,7 +119,7 @@ function Summarize() {
             >
               {models.map((m) => (
                 <option key={m.id} value={m.id} disabled={m.locked}>
-                  {m.name} — {m.locked ? 'Pro & Team only' : m.label}
+                  {m.name} — {m.locked ? 'Unlocks with any purchase' : m.label}
                 </option>
               ))}
             </select>
@@ -389,7 +389,7 @@ function ChipRow({ label, options, value, onChange, renderLabel, isLocked }) {
           const locked = isLocked ? isLocked(opt) : false;
           return (
             <button type="button" key={opt} disabled={locked}
-              title={locked ? 'Available on Pro and Team plans' : undefined}
+              title={locked ? 'Unlocks with your first purchase' : undefined}
               onClick={() => !locked && onChange(opt)}
               className={`px-3 py-1.5 text-xs rounded-full border capitalize transition ${
                 locked ? 'border-border text-muted-foreground/40 cursor-not-allowed'

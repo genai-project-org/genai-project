@@ -317,14 +317,17 @@ async def spend(
     description: str = "",
     ref_id: Optional[str] = None,
     skip_charge: bool = False,
+    multiplier: float = 1.0,
 ) -> Dict[str, Any]:
     """Atomic: resolve price → enforce plan window → deduct → log usage.
+
+    `multiplier` scales the base price (e.g. the per-model credit weight for chat).
 
     Set `skip_charge=True` on KB hits so the call still records provider=`kb` usage
     but no credits are deducted or window consumed.
     """
     pricing = await resolve_cost(service_key)
-    cost = 0.0 if skip_charge else float(pricing["credit_cost"])
+    cost = 0.0 if skip_charge else float(pricing["credit_cost"]) * max(1.0, float(multiplier or 1.0))
     provider = provider_override or ("kb" if skip_charge else pricing["provider"])
 
     balance = None

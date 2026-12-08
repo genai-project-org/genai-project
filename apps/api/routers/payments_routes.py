@@ -7,6 +7,7 @@ import os
 import logging
 import uuid
 from fastapi import APIRouter, HTTPException, Depends, Request
+from fastapi.responses import Response
 from typing import Optional
 from pydantic import BaseModel
 from bson import ObjectId
@@ -23,6 +24,7 @@ from services.payments_service import get_usd_to_inr, round_up_inr
 from services import pack_pricing
 from services.discount_service import validate as validate_discount, increment_use
 from services import interview_service
+from services import invoice_service
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/payments", tags=["payments"])
@@ -204,6 +206,7 @@ async def razorpay_link_status(link_id: str, user: User = Depends(get_current_us
         if dc and dc.get("code"):
             await increment_use(dc["code"])
         tx.credited = True
+        await _issue_invoice({"order_id": link_id})
     return {
         "status": status,
         "credited": tx.credited,
@@ -243,6 +246,7 @@ async def verify_razorpay(req: RazorpayVerifyRequest, user: User = Depends(get_c
         dc = (tx_doc.get("metadata") or {}).get("discount")
         if dc and dc.get("code"):
             await increment_use(dc["code"])
+        await _issue_invoice({"order_id": req.razorpay_order_id})
     return {"ok": True, "credits": tx.credits, "balance": balance}
 
 
@@ -276,6 +280,53 @@ async def list_public_plans():
     from services.pricing_engine import list_plans
     items = await list_plans()
     return {"items": [p for p in items if not p.get("is_free")]}
+
+
+async def _issue_invoice(query: dict) -> None:
+    """Number and (when enabled) email the invoice for a just-paid transaction. Best effort."""
+    try:
+        fresh = await payment_transactions_col.find_one(query)
+        if fresh:
+            await invoice_service.issue_and_email(fresh)
+    except Exception:
+        logger.exception("payments: invoice issue failed (payment itself is unaffected)")
+
+
+def _invoice_row(doc: dict) -> dict:
+    d = invoice_service.invoice_data(doc, {})
+    return {"id": str(doc["_id"]), "invoice_no": doc.get("invoice_no"), "date": d["invoice_date"],
+            "item": d["item_title"], "detail": d["item_detail"], "total": d["total"], "currency": d["currency"],
+            "status": "paid", "payment_method": d["payment_method"],
+            "emailed": bool(doc.get("invoice_emailed_at"))}
+
+
+@router.get("/invoices")
+async def list_invoices(user: User = Depends(get_current_user), limit: int = 100):
+    """The user's paid purchases, each with its invoice number (assigned on first view if missing)."""
+    cursor = payment_transactions_col.find(
+        {"user_id": user.id, "status": {"$in": list(invoice_service.PAID_STATUSES)}}).sort("created_at", -1).limit(min(limit, 200))
+    items = []
+    async for doc in cursor:
+        try:
+            doc = await invoice_service.ensure_invoice_number(doc)
+            items.append(_invoice_row(doc))
+        except Exception:
+            logger.exception("payments: could not prepare invoice row")
+    return {"items": items}
+
+
+@router.get("/invoices/{tx_id}/pdf")
+async def download_invoice(tx_id: str, user: User = Depends(get_current_user)):
+    try:
+        doc = await payment_transactions_col.find_one({"_id": ObjectId(tx_id), "user_id": user.id})
+    except Exception:
+        doc = None
+    if not doc or doc.get("status") not in invoice_service.PAID_STATUSES:
+        raise HTTPException(404, "Invoice not found")
+    out = await invoice_service.render_for_transaction(doc)
+    return Response(content=out["pdf"], media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{out["filename"]}"',
+                             "Cache-Control": "no-store"})
 
 
 @router.get("/history")

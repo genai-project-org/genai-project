@@ -22,10 +22,12 @@ def is_configured() -> bool:
     return bool(RESEND_API_KEY)
 
 
-async def send_email(to: str, subject: str, html: str) -> dict:
-    """Send an email. Falls back to dev-mode log if RESEND_API_KEY not set."""
+async def send_email(to: str, subject: str, html: str, attachments: Optional[list] = None) -> dict:
+    """Send an email. Falls back to dev-mode log if RESEND_API_KEY not set.
+    `attachments`: optional list of {"filename": str, "content": bytes}."""
     if not RESEND_API_KEY:
-        entry = {"to": to, "subject": subject, "html": html}
+        entry = {"to": to, "subject": subject, "html": html,
+                 "attachments": [a.get("filename") for a in (attachments or [])]}
         _dev_outbox.append(entry)
         logger.warning(f"[DEV EMAIL] To: {to} | Subject: {subject}")
         logger.info(f"[DEV EMAIL BODY]\n{html[:500]}")
@@ -36,6 +38,8 @@ async def send_email(to: str, subject: str, html: str) -> dict:
         "subject": subject,
         "html": html,
     }
+    if attachments:
+        params["attachments"] = [{"filename": a["filename"], "content": list(a["content"])} for a in attachments]
     try:
         result = await asyncio.to_thread(resend.Emails.send, params)
         return {"status": "sent", "id": result.get("id")}

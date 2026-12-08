@@ -15,7 +15,7 @@ from services.credit_service import has_credits, deduct_credits
 from services.pricing_engine import spend, resolve_cost
 from services.ai_service import (
     stream_ai_response, MODEL_CATALOG, ensure_model_allowed, is_premium_model,
-    user_allows_premium, default_model_id,
+    user_allows_premium, default_model_id, model_credit_weight,
 )
 from services.mcp.orchestrator_service import stream_prompt_with_tools, user_has_enabled_connectors
 
@@ -49,6 +49,7 @@ async def list_models(user: User = Depends(get_current_user)):
         "description": m["description"],
         "default": (m["id"] == pref_id) if pref_id else m.get("default", False),
         "premium": bool(m.get("premium")),
+        "credits": model_credit_weight(m["id"]),
         "locked": bool(m.get("premium")) and not may_use_premium,
     } for m in MODEL_CATALOG]}
 
@@ -190,7 +191,7 @@ async def stream_message(req: SendMessageRequest, user: User = Depends(get_curre
     image_count = 0
     if req.attachments:
         image_count = sum(1 for a in req.attachments if (a.get("content_type") or "").startswith("image/"))
-    total_cost = msg_price["credit_cost"] + image_count * img_price["credit_cost"]
+    total_cost = msg_price["credit_cost"] * model_credit_weight(req.model) + image_count * img_price["credit_cost"]
     if not await has_credits(user.id, total_cost):
         raise HTTPException(status.HTTP_402_PAYMENT_REQUIRED, "Insufficient credits. Please recharge your wallet.")
 
@@ -280,7 +281,8 @@ async def stream_message(req: SendMessageRequest, user: User = Depends(get_curre
                 balance = None
                 try:
                     billing = await spend(user.id, "chat_message", provider_override=provider,
-                                          description=f"Chat message ({model})", ref_id=conv_id)
+                                          description=f"Chat message ({model})", ref_id=conv_id,
+                                          multiplier=model_credit_weight(model))
                     balance = billing["balance"]
                     if image_count:
                         for _ in range(image_count):
@@ -334,7 +336,7 @@ async def send_message(
             if (a.get("content_type") or "").startswith("image/")
         )
 
-    total_cost = msg_price["credit_cost"] + image_count * img_price["credit_cost"]
+    total_cost = msg_price["credit_cost"] * model_credit_weight(req.model) + image_count * img_price["credit_cost"]
 
     if not await has_credits(user.id, total_cost):
         raise HTTPException(
@@ -433,6 +435,7 @@ async def send_message(
         provider_override=provider,
         description=f"Chat message ({model})",
         ref_id=conv_id,
+        multiplier=model_credit_weight(model),
     )
 
     if image_count:

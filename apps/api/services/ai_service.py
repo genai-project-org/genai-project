@@ -17,18 +17,40 @@ FALLBACK_MODEL = os.environ.get("FALLBACK_AI_MODEL", "gpt-5-mini")
 # User-facing model catalog. provider=None ("iema") means auto-route via the default path.
 # max_tokens: Claude 5 / Sonnet 5 run adaptive thinking by default, and thinking
 # shares the max_tokens budget with the answer — the 4096 default truncates them.
+# `credits` = credits charged per chat message on that model (multiplies the admin-editable
+# `chat_message` base price, default 1). Heavier models cost us more per call, so they cost
+# more credits. `premium` models are open to anyone who has ever paid (see user_allows_premium).
 MODEL_CATALOG = [
-    {"id": "iema",                       "provider": None,        "name": "IEMA Knowledge Engine", "label": "Recommended", "description": "Smart auto-routing (recommended)"},
-    {"id": "claude-haiku-4-5-20251001",  "provider": "anthropic", "name": "Claude Haiku 4.5",      "label": "Fast",     "description": "Quick everyday answers", "default": True},
-    {"id": "claude-sonnet-4-5-20250929", "provider": "anthropic", "name": "Claude Sonnet 4.5",     "label": "Balanced", "description": "Deeper reasoning, still snappy", "premium": True},
-    {"id": "claude-sonnet-5",            "provider": "anthropic", "name": "Claude Sonnet 5",       "label": "Smart",    "description": "Near-flagship quality, Sonnet speed", "max_tokens": 32000, "premium": True},
-    {"id": "claude-opus-5",              "provider": "anthropic", "name": "Claude Opus 5",         "label": "Flagship", "description": "Deepest reasoning & long context", "max_tokens": 32000, "premium": True},
-    {"id": "gpt-5",                      "provider": "openai",    "name": "GPT-5",                 "label": "Powerful", "description": "Hardest tasks & long context", "premium": True},
-    {"id": "gpt-5-mini",                 "provider": "openai",    "name": "GPT-5 mini",            "label": "Quick",    "description": "Lightweight versatile model"},
-    {"id": "gpt-5-nano",                 "provider": "openai",    "name": "GPT-5 nano",            "label": "Cheapest", "description": "Simple tasks at the lowest cost", "max_tokens": 16000},
-    {"id": "gpt-4.1-mini",               "provider": "openai",    "name": "GPT-4.1 mini",          "label": "Snappy",   "description": "Fast replies, no reasoning delay"},
-    {"id": "gemini-3.6-flash",           "provider": "google",    "name": "Gemini 3.6 Flash",      "label": "Versatile", "description": "Google's fast multimodal model"},
-    {"id": "gemini-3.5-flash-lite",      "provider": "google",    "name": "Gemini 3.5 Flash Lite", "label": "Economy",  "description": "Lowest-cost Google model"},
+    {"id": "iema",                       "provider": None,        "name": "IEMA Knowledge Engine", "label": "Recommended", "description": "Smart auto-routing (recommended)", "credits": 1},
+    # Anthropic
+    {"id": "claude-haiku-4-5-20251001",  "provider": "anthropic", "name": "Claude Haiku 4.5",      "label": "Fast",     "description": "Quick everyday answers", "default": True, "credits": 1},
+    {"id": "claude-sonnet-4-5-20250929", "provider": "anthropic", "name": "Claude Sonnet 4.5",     "label": "Balanced", "description": "Deeper reasoning, still snappy", "premium": True, "credits": 3},
+    {"id": "claude-sonnet-5",            "provider": "anthropic", "name": "Claude Sonnet 5",       "label": "Smart",    "description": "Near-flagship quality, Sonnet speed", "max_tokens": 32000, "premium": True, "credits": 5},
+    {"id": "claude-opus-5",              "provider": "anthropic", "name": "Claude Opus 5",         "label": "Flagship", "description": "Deepest reasoning & long context", "max_tokens": 32000, "premium": True, "credits": 10},
+    # OpenAI
+    {"id": "gpt-5.5",                    "provider": "openai",    "name": "GPT-5.5",               "label": "Flagship", "description": "OpenAI's most capable model", "premium": True, "credits": 10},
+    {"id": "gpt-5.4",                    "provider": "openai",    "name": "GPT-5.4",               "label": "Smart",    "description": "Strong reasoning for complex work", "premium": True, "credits": 5},
+    {"id": "gpt-5.2",                    "provider": "openai",    "name": "GPT-5.2",               "label": "Smart",    "description": "Reliable all-round reasoning", "premium": True, "credits": 5},
+    {"id": "gpt-5.1",                    "provider": "openai",    "name": "GPT-5.1",               "label": "Balanced", "description": "Good quality at a lower cost", "premium": True, "credits": 3},
+    {"id": "gpt-5",                      "provider": "openai",    "name": "GPT-5",                 "label": "Powerful", "description": "Hardest tasks & long context", "premium": True, "credits": 5},
+    {"id": "o3",                         "provider": "openai",    "name": "OpenAI o3",             "label": "Reasoning", "description": "Step-by-step reasoning for maths and logic", "premium": True, "credits": 5},
+    {"id": "gpt-4.1",                    "provider": "openai",    "name": "GPT-4.1",               "label": "Balanced", "description": "Fast, strong at code and long documents", "premium": True, "credits": 3},
+    {"id": "gpt-4o",                     "provider": "openai",    "name": "GPT-4o",                "label": "Balanced", "description": "Fast multimodal model", "premium": True, "credits": 3},
+    {"id": "gpt-5.4-mini",               "provider": "openai",    "name": "GPT-5.4 mini",          "label": "Quick",    "description": "Newer lightweight model", "credits": 1},
+    {"id": "gpt-5-mini",                 "provider": "openai",    "name": "GPT-5 mini",            "label": "Quick",    "description": "Lightweight versatile model", "credits": 1},
+    {"id": "gpt-5.4-nano",               "provider": "openai",    "name": "GPT-5.4 nano",          "label": "Cheapest", "description": "Simple tasks at the lowest cost", "max_tokens": 16000, "credits": 1},
+    {"id": "gpt-5-nano",                 "provider": "openai",    "name": "GPT-5 nano",            "label": "Cheapest", "description": "Simple tasks at the lowest cost", "max_tokens": 16000, "credits": 1},
+    {"id": "gpt-4.1-mini",               "provider": "openai",    "name": "GPT-4.1 mini",          "label": "Snappy",   "description": "Fast replies, no reasoning delay", "credits": 1},
+    {"id": "gpt-4o-mini",                "provider": "openai",    "name": "GPT-4o mini",           "label": "Snappy",   "description": "Fast, low-cost multimodal model", "credits": 1},
+    # Google
+    {"id": "gemini-2.5-pro",             "provider": "google",    "name": "Gemini 2.5 Pro",        "label": "Smart",    "description": "Google's deep-reasoning model", "premium": True, "credits": 5},
+    {"id": "gemini-3.8-flash",           "provider": "google",    "name": "Gemini 3.8 Flash",      "label": "Balanced", "description": "Google's newest fast model", "premium": True, "credits": 2},
+    {"id": "gemini-3.7-flash",           "provider": "google",    "name": "Gemini 3.7 Flash",      "label": "Versatile", "description": "Fast multimodal model", "credits": 1},
+    {"id": "gemini-3.6-flash",           "provider": "google",    "name": "Gemini 3.6 Flash",      "label": "Versatile", "description": "Google's fast multimodal model", "credits": 1},
+    {"id": "gemini-3.5-flash",           "provider": "google",    "name": "Gemini 3.5 Flash",      "label": "Versatile", "description": "Dependable fast model", "credits": 1},
+    {"id": "gemini-2.5-flash",           "provider": "google",    "name": "Gemini 2.5 Flash",      "label": "Economy",  "description": "Low-cost general model", "credits": 1},
+    {"id": "gemini-3.5-flash-lite",      "provider": "google",    "name": "Gemini 3.5 Flash Lite", "label": "Economy",  "description": "Lowest-cost Google model", "credits": 1},
+    {"id": "gemini-3.1-flash-lite",      "provider": "google",    "name": "Gemini 3.1 Flash Lite", "label": "Economy",  "description": "Lightweight Google model", "credits": 1},
 ]
 _MODEL_BY_ID = {m["id"]: m for m in MODEL_CATALOG}
 
@@ -39,6 +61,15 @@ def resolve_provider_model(model_id: Optional[str]):
     if sel and sel["provider"]:
         return sel["provider"], sel["id"]
     return None
+
+
+def model_credit_weight(model_id: Optional[str]) -> float:
+    """Credits-per-message multiplier for a model id (1 for unknown ids and auto-routing)."""
+    sel = _MODEL_BY_ID.get(model_id or "")
+    try:
+        return max(1.0, float(sel.get("credits", 1))) if sel else 1.0
+    except (TypeError, ValueError):
+        return 1.0
 
 
 def max_tokens_for(model: str) -> Optional[int]:
@@ -84,11 +115,28 @@ def plan_allows_premium(plan: dict, role: Optional[str] = None) -> bool:
     return not bool((plan or {}).get("is_free", True))
 
 
+async def user_has_paid(user_id: str) -> bool:
+    """True once the user has paid for anything: a completed payment (Razorpay or store), or
+    purchased credits in their wallet. Packs and pay-as-you-go are the only things sold, so
+    this, not the legacy subscription plan, is what "paying user" means."""
+    from db import db
+    if await db["payment_transactions"].find_one(
+            {"user_id": user_id, "status": {"$in": ["paid", "completed", "success"]}}, {"_id": 1}):
+        return True
+    if await db["iap_receipts"].find_one({"user_id": user_id}, {"_id": 1}):
+        return True
+    wallet = await db["wallets"].find_one({"user_id": user_id}, {"purchased_credits": 1})
+    return bool(wallet and float(wallet.get("purchased_credits") or 0) > 0)
+
+
 async def user_allows_premium(user_id: str, role: Optional[str] = None) -> bool:
+    """Every listed model is open to admins, paid-plan users, and anyone who has ever paid."""
     if role == "admin":       # skip the DB read for admins
         return True
     from services.pricing_engine import get_user_plan
-    return plan_allows_premium(await get_user_plan(user_id), role)
+    if plan_allows_premium(await get_user_plan(user_id), role):
+        return True
+    return await user_has_paid(user_id)
 
 
 async def ensure_premium_access(user_id: str, role: Optional[str],
@@ -103,7 +151,7 @@ async def ensure_premium_access(user_id: str, role: Optional[str],
     if await user_allows_premium(user_id, role):
         return
     from fastapi import HTTPException
-    raise HTTPException(403, f"{name} is available on Pro and Team plans. Upgrade to use it.")
+    raise HTTPException(403, f"{name} unlocks with your first purchase. Add credits (any pack or pay as you go) to use every model.")
 
 
 async def ensure_model_allowed(user_id: str, role: Optional[str], model_id: Optional[str]) -> None:

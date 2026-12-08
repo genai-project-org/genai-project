@@ -569,7 +569,7 @@ export default function Chat() {
               </div>
               <h2 className="font-display text-3xl font-medium tracking-tight">How can I help you today?</h2>
               <p className="text-muted-foreground mt-2 text-sm max-w-md">
-                Pick a model below the input, then start chatting. Every message costs 1 credit.
+                Pick a model below the input, then start chatting. Messages cost 1 credit on everyday models and more on advanced ones.
               </p>
               <div className="mt-8 w-full max-w-2xl">
                 <div className="flex flex-wrap gap-2 justify-center mb-4" data-testid="chat-prompt-categories">
@@ -657,7 +657,7 @@ export default function Chat() {
                 >
                   {models.map((m) => (
                     <option key={m.id} value={m.id} disabled={m.locked}>
-                      {m.name} — {m.locked ? 'Pro & Team only' : m.label}
+                      {m.name} — {m.locked ? 'Unlocks with any purchase' : m.label}{m.credits > 1 ? ` · ${m.credits} credits` : ''}
                     </option>
                   ))}
                 </select>
@@ -708,7 +708,7 @@ export default function Chat() {
               </Button>
             </div>
             <div className="text-xs text-muted-foreground text-center mt-2">
-              1 credit per message · +3 credits per image · Enter to send, Shift+Enter for newline
+              {`${models.find((m) => m.id === model)?.credits || 1} credit${(models.find((m) => m.id === model)?.credits || 1) > 1 ? 's' : ''} per message on this model`} · +3 credits per image · Enter to send, Shift+Enter for newline
             </div>
           </div>
         </div>

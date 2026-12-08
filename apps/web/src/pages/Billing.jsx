@@ -9,6 +9,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { BILLING } from '@/constants/testIds';
 import { usePricing, loadPricing, fmtCredits, fmtInr, fmtUsd, inrFor } from '@/lib/pricing';
 import PaygCard from '@/components/PaygCard';
+import InvoiceList from '@/components/InvoiceList';
 
 // Two ways to add credits, one wallet: pay-as-you-go (any amount >= minimum) or a pack
 // (a better-value / specialised bundle of the same credits). No subscriptions, no plan walls.
@@ -155,6 +156,8 @@ export default function Billing() {
           )}
         </>
       )}
+
+      <InvoiceList />
 
       <div className="mt-10 rounded-xl border border-border bg-[hsl(var(--surface))] p-6 flex items-start gap-4">
         <Sparkles className="h-5 w-5 text-primary mt-0.5 flex-shrink-0" />
