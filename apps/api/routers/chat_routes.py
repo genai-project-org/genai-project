@@ -18,10 +18,10 @@ from services.ai_service import (
     user_allows_premium, default_model_id, model_credit_weight,
 )
 from services.mcp.orchestrator_service import stream_prompt_with_tools, user_has_enabled_connectors
+from services.workspace_status import ensure_workspace_open
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
-
 
 def _pick_response_stream(user: User, conv_id: str, req: SendMessageRequest, history: list, has_tools: bool):
     """Routes to the MCP tool-loop when the user has any enabled connector,
@@ -182,6 +182,7 @@ async def delete_from_message(conv_id: str, message_id: str, user: User = Depend
 @router.post("/stream")
 async def stream_message(req: SendMessageRequest, user: User = Depends(get_current_user)):
     """SSE streaming endpoint for chat messages."""
+    ensure_workspace_open()
     # Gate before anything is charged or streamed — a 403 mid-SSE is unreadable.
     await ensure_model_allowed(user.id, user.role, req.model)
     # Resolve cost dynamically via pricing engine
@@ -323,6 +324,7 @@ async def send_message(
     request: Request,
     user: User = Depends(get_current_user),
 ):
+    ensure_workspace_open()
     await ensure_model_allowed(user.id, user.role, req.model)
     msg_price = await resolve_cost("chat_message")
     img_price = await resolve_cost("chat_message_image")

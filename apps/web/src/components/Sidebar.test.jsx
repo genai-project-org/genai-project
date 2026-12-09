@@ -44,16 +44,16 @@ describe('Sidebar', () => {
     expect(screen.getByTestId('sidebar-wallet-total')).toHaveTextContent('1,234');
   });
 
-  test('collapsed mode hides text labels like "New Chat"', () => {
+  test('collapsed mode hides text labels like "AI Studio"', () => {
     renderWithProviders(<Sidebar />, {
       preloadedState: { ui: { ...baseUi, sidebarCollapsed: true }, auth: { user: regularUser } },
     });
-    expect(screen.queryByText('New Chat')).not.toBeInTheDocument();
+    expect(screen.queryByText('AI Studio')).not.toBeInTheDocument();
   });
 
-  test('expanded mode shows text labels like "New Chat"', () => {
+  test('expanded mode shows text labels like "AI Studio"', () => {
     renderWithProviders(<Sidebar />, { preloadedState: { ui: baseUi, auth: { user: regularUser } } });
-    expect(screen.getByText('New Chat')).toBeInTheDocument();
+    expect(screen.getByText('AI Studio')).toBeInTheDocument();
   });
 
   test('the collapse toggle dispatches toggleSidebar', () => {

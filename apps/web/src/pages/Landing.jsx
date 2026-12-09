@@ -9,13 +9,14 @@ import ThemeToggle from '@/components/ThemeToggle';
 import { HOME } from '@/constants/testIds';
 import TemplateGallery from '@/components/TemplateGallery';
 import { usePricing, fmtUsd, fmtInr, fmtCredits } from '@/lib/pricing';
+import { WORKSPACE_PAUSED } from '@/config/features';
 
 const MODULES = [
   {
     Icon: Sparkles, name: 'AI Workspace', slug: 'workspace',
     tagline: 'One chat. Every model.',
     body: 'Talk to Claude & GPT together. Streaming answers, files, images, code — all in one gorgeous canvas.',
-    live: true,
+    live: !WORKSPACE_PAUSED,
   },
   {
     Icon: Briefcase, name: 'Career Intelligence', slug: 'career',

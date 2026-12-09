@@ -1,3 +1,4 @@
+import { HOME_PATH, WORKSPACE_PAUSED } from '@/config/features';
 import { useEffect, useState } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import api from '@/lib/api';
@@ -59,7 +60,7 @@ export default function PaymentSuccess() {
             </p>
             <div className="mt-6 flex gap-2 justify-center">
               <Button onClick={() => navigate('/wallet')}>Go to Wallet</Button>
-              <Button variant="outline" onClick={() => navigate('/chat')}>Start chatting</Button>
+              <Button variant="outline" onClick={() => navigate(HOME_PATH)}>{WORKSPACE_PAUSED ? 'Open AI Studio' : 'Start chatting'}</Button>
             </div>
           </>
         )}

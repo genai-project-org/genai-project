@@ -10,6 +10,7 @@ import {
   Sun, Moon, Monitor, FlaskConical, Heart, Award, MapPin, Wrench, Code2, ChevronDown, Terminal, Map, Trophy, Plug
 } from 'lucide-react';
 import { NAV } from '@/constants/testIds';
+import { HOME_PATH, WORKSPACE_PAUSED } from '@/config/features';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
@@ -36,7 +37,7 @@ const SECTIONS = [
     { to: '/interview', label: 'Mock Interviews', Icon: MessagesSquare, tid: 'nav-interview' },
   ] },
   { key: 'account', title: 'Account', items: [
-    { to: '/connectors', label: 'Connectors', Icon: Plug, tid: 'nav-connectors' },
+    ...(WORKSPACE_PAUSED ? [] : [{ to: '/connectors', label: 'Connectors', Icon: Plug, tid: 'nav-connectors' }]),
     { to: '/usage', label: 'Usage', Icon: BarChart3, tid: NAV.linkUsage },
     { to: '/wallet', label: 'Credit Wallet', Icon: Wallet, tid: NAV.linkWallet },
     { to: '/billing', label: 'Billing', Icon: CreditCard, tid: NAV.linkBilling },
@@ -173,7 +174,7 @@ export default function Sidebar({ onMobileClose, mobile = false }) {
             </button>
           ) : (
             <>
-              <NavLink to="/chat" data-testid={NAV.logo} className="flex items-center gap-2 min-w-0" onClick={onMobileClose}>
+              <NavLink to={HOME_PATH} data-testid={NAV.logo} className="flex items-center gap-2 min-w-0" onClick={onMobileClose}>
                 <div className="h-7 w-7 rounded-md bg-primary flex items-center justify-center flex-shrink-0">
                   <Sparkles className="h-4 w-4 text-primary-foreground" strokeWidth={2} />
                 </div>
@@ -194,7 +195,7 @@ export default function Sidebar({ onMobileClose, mobile = false }) {
         </div>
 
         {/* New chat */}
-        <div className="p-2">
+        {!WORKSPACE_PAUSED && <div className="p-2">
           <NavLink
             to="/chat?new=1"
             data-testid={NAV.newChatBtn}
@@ -208,7 +209,7 @@ export default function Sidebar({ onMobileClose, mobile = false }) {
             <Plus className="h-4 w-4" strokeWidth={2} />
             {!collapsed && <span>New Chat</span>}
           </NavLink>
-        </div>
+        </div>}
 
         {/* Main nav */}
         {/* scrollbar-gutter: the 8px scrollbar (index.css) otherwise eats only the

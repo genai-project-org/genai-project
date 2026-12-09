@@ -29,7 +29,9 @@ import PracticeScreen from "../screens/PracticeScreen";
 import RoadmapScreen from "../screens/RoadmapScreen";
 import ResumeScreen from "../screens/ResumeScreen";
 import CareerPipelineScreen from "../screens/CareerPipelineScreen";
+import WorkspacePausedScreen from "../screens/WorkspacePausedScreen";
 import DrawerContent from "../components/DrawerContent";
+import { WORKSPACE_PAUSED } from "../config/features";
 
 const Stack = createNativeStackNavigator();
 const Drawer = createDrawerNavigator();
@@ -69,10 +71,11 @@ function AppDrawer() {
   return (
     <Drawer.Navigator
       drawerContent={(props) => <DrawerContent {...props} />}
+      initialRouteName={WORKSPACE_PAUSED ? "AI Studio" : "AI Workspace"}
       screenOptions={{ headerShown: false, drawerType: "front" }}
     >
-      <Drawer.Screen name="AI Workspace" component={ChatStack} />
-      <Drawer.Screen name="Connectors" component={ConnectorsScreen} />
+      <Drawer.Screen name="AI Workspace" component={WORKSPACE_PAUSED ? WorkspacePausedScreen : ChatStack} />
+      <Drawer.Screen name="Connectors" component={WORKSPACE_PAUSED ? WorkspacePausedScreen : ConnectorsScreen} />
       <Drawer.Screen name="AI Studio" component={StudioScreen} />
       <Drawer.Screen name="Code Builder" component={BuilderScreen} />
       <Drawer.Screen name="Counseling" component={CounselingScreen} />

@@ -13,6 +13,7 @@ from models import (
 from services.mcp import api_key_service, oauth_service
 from services.mcp.orchestrator_service import retry_step, run_prompt
 from services.mcp.registry import get_connector, list_connectors
+from services.workspace_status import ensure_workspace_open
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/mcp", tags=["mcp"])
@@ -109,6 +110,7 @@ async def toggle_connection(connector_id: str, req: McpToggleRequest, user: User
 
 @router.post("/prompt")
 async def prompt(req: McpPromptRequest, user: User = Depends(get_current_user)):
+    ensure_workspace_open()
     try:
         return await run_prompt(user.id, req.prompt)
     except Exception as e:
@@ -119,6 +121,7 @@ async def prompt(req: McpPromptRequest, user: User = Depends(get_current_user)):
 @router.post("/steps/retry")
 async def retry_workspace_step(req: McpRetryStepRequest, user: User = Depends(get_current_user)):
     """Re-run a single failed tool call from the Workspace timeline's Retry button."""
+    ensure_workspace_open()
     try:
         return await retry_step(user.id, req.connector_id, req.tool, req.args)
     except ValueError as e:

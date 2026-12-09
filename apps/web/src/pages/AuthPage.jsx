@@ -1,3 +1,4 @@
+import { HOME_PATH } from '@/config/features';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
@@ -33,7 +34,7 @@ export default function AuthPage({ mode }) {
   const handleAuthSuccess = (data, providerLabel) => {
     dispatch(setAuth(data));
     toast.success(`Signed in with ${providerLabel}`);
-    navigate('/chat', { replace: true });
+    navigate(HOME_PATH, { replace: true });
   };
 
   useEffect(() => {
@@ -127,7 +128,7 @@ export default function AuthPage({ mode }) {
       const { data } = await api.post(url, body);
       dispatch(setAuth(data));
       toast.success(isRegister ? 'Account created — enjoy your 100 welcome credits!' : 'Welcome back');
-      navigate('/chat');
+      navigate(HOME_PATH);
     } catch (err) {
       toast.error(err.response?.data?.detail || 'Something went wrong');
     } finally { setLoading(false); }

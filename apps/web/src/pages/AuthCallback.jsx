@@ -1,3 +1,4 @@
+import { HOME_PATH } from '@/config/features';
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import api from '@/lib/api';
@@ -70,7 +71,7 @@ export default function AuthCallback() {
         }
         dispatch(setAuth(data));
         toast.success(`Signed in with ${provider}`);
-        navigate('/chat', { replace: true });
+        navigate(HOME_PATH, { replace: true });
       } catch (e) {
         const detail = e.response?.data?.detail || e.message || 'OAuth failed';
         setError(detail);

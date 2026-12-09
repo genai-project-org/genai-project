@@ -1,4 +1,5 @@
-// import React from 'react';
+// import { WORKSPACE_PAUSED } from "../config/features";
+import React from 'react';
 // import { View, Text, TouchableOpacity, ScrollView, Image } from 'react-native';
 // import { useSafeAreaInsets } from 'react-native-safe-area-context';
 // import { useDispatch, useSelector } from 'react-redux';
@@ -274,6 +275,7 @@ export default function DrawerContent({ navigation, state }) {
           </Text>
         </View>
 
+        {!WORKSPACE_PAUSED && (
         <TouchableOpacity
           onPress={() => navigation.navigate("AI Workspace")}
           style={{
@@ -303,6 +305,7 @@ export default function DrawerContent({ navigation, state }) {
             </Text>
           </View>
         </TouchableOpacity>
+        )}
       </View>
 
       <ScrollView
@@ -330,12 +333,14 @@ export default function DrawerContent({ navigation, state }) {
           activeItem={active === "AI Workspace"}
         />
 
+        {!WORKSPACE_PAUSED && (
         <MenuItem
           label="Connectors"
           Icon={Plug}
           screen="Connectors"
           activeItem={active === "Connectors"}
         />
+        )}
 
         {/* BUILD */}
 

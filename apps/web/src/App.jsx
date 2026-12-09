@@ -26,6 +26,8 @@ import Admin from '@/pages/Admin';
 import Studio from '@/pages/Studio';
 import Career from '@/pages/Career';
 import Connectors from '@/pages/Connectors';
+import WorkspacePaused from '@/pages/WorkspacePaused';
+import { WORKSPACE_PAUSED } from '@/config/features';
 import ConnectorOAuthCallback from '@/pages/ConnectorOAuthCallback';
 import Builder from '@/pages/Builder';
 import Counseling from '@/pages/Counseling';
@@ -58,10 +60,10 @@ function App() {
             <Route path="/connectors/oauth-callback" element={<ConnectorOAuthCallback />} />
 
             <Route element={<AppLayout />}>
-              <Route path="/chat" element={<Chat />} />
+              <Route path="/chat" element={WORKSPACE_PAUSED ? <WorkspacePaused /> : <Chat />} />
               <Route path="/studio" element={<Studio />} />
               <Route path="/career" element={<Career />} />
-              <Route path="/connectors" element={<Connectors />} />
+              <Route path="/connectors" element={WORKSPACE_PAUSED ? <WorkspacePaused /> : <Connectors />} />
               <Route path="/resume" element={<Resume />} />
               <Route path="/builder" element={<Builder kind="static" />} />
               <Route path="/builder/dynamic" element={<Builder kind="react" />} />

@@ -1,3 +1,4 @@
+import { HOME_PATH } from '@/config/features';
 import { useEffect } from 'react';
 import { useDispatch } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
@@ -41,7 +42,7 @@ export default function MsalRedirectHandler() {
           const { data } = await api.post('/auth/microsoft-verify', { id_token: result.idToken });
           dispatch(setAuth(data));
           toast.success('Signed in with Microsoft');
-          navigate('/chat', { replace: true });
+          navigate(HOME_PATH, { replace: true });
         }
       } catch (err) {
         console.error('[MS] global redirect handler error:', err);
