@@ -14,6 +14,7 @@ import MobileOAuthBridge from '@/pages/MobileOAuthBridge';
 import AppLayout from '@/components/AppLayout';
 import ChromelessGuard from '@/components/ChromelessGuard';
 import MsalRedirectHandler from '@/components/MsalRedirectHandler';
+import MobileGate from '@/components/MobileGate';
 import Chat from '@/pages/Chat';
 import Usage from '@/pages/Usage';
 import Wallet from '@/pages/Wallet';
@@ -47,6 +48,7 @@ function App() {
         <BrowserRouter>
           <Toaster position="top-right" richColors />
           {/* Microsoft OAuth removed */}
+          <MobileGate>
           <Routes>
             <Route path="/" element={<Landing />} />
             <Route path="/login" element={<AuthPage mode="login" />} />
@@ -93,6 +95,7 @@ function App() {
 
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
+          </MobileGate>
         </BrowserRouter>
       </ThemeProvider>
     </Provider>
