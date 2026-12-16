@@ -83,6 +83,7 @@ career_pipeline_col = db["career_pipeline"]       # one per user+job: scanned Gm
 
 # ---- MCP orchestration engine ----
 mcp_connections_col = db["mcp_connections"]       # one per user+connector: encrypted OAuth tokens
+chat_documents_col = db["chat_documents"]           # text extracted from PDFs / text files attached to chat
 mcp_audit_log_col = db["mcp_audit_log"]           # append-only: every MCP tool call made on a user's behalf
 mcp_oauth_states_col = db["mcp_oauth_states"]     # short-lived CSRF state for the connect redirect round-trip
 

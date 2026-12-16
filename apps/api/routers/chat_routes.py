@@ -8,11 +8,12 @@ from fastapi import APIRouter, HTTPException, Depends, Request, status
 from fastapi.responses import StreamingResponse
 from bson import ObjectId
 from auth import get_current_user
-from db import conversations_col, messages_col, ai_requests_col, now_iso
+from db import conversations_col, messages_col, ai_requests_col, chat_documents_col, now_iso
 from models import (
     SendMessageRequest, RenameConversationRequest, MessageFeedbackRequest, Conversation, Message, User
 )
 from services.credit_service import has_credits, deduct_credits
+from services.documents import build_document_block
 from services.pricing_engine import spend, resolve_cost
 from services.ai_service import (
     stream_ai_response, MODEL_CATALOG, ensure_model_allowed, is_premium_model,
@@ -45,6 +46,28 @@ def _pick_response_stream(user: User, conv_id: str, req: SendMessageRequest, his
     if has_tools:
         return stream_prompt_with_tools(user.id, conv_id, req.content, history, model=req.model, mentions=req.mentions)
     return stream_ai_response(conv_id, req.content, history, req.model, attachments=req.attachments, user_id=user.id)
+
+async def _with_documents(req: SendMessageRequest, user_id: str, history_docs: list) -> SendMessageRequest:
+    """The request as the MODEL should see it: the text of every PDF/text file attached anywhere in
+    this conversation goes in front of the user's message, so follow-up questions still have it.
+    Only the model's copy changes; what is saved and shown stays exactly what the user typed."""
+    ids: list = []
+    for d in history_docs:
+        for a in d.get("attachments") or []:
+            if a.get("doc_id") and a["doc_id"] not in ids:
+                ids.append(a["doc_id"])
+    oids = []
+    for i in ids:
+        try:
+            oids.append(ObjectId(i))
+        except Exception:
+            continue          # a made-up id: ignore it
+    if not oids:
+        return req
+    found = {str(d["_id"]): d async for d in chat_documents_col.find({"_id": {"$in": oids}, "user_id": user_id})}
+    block = build_document_block([found[str(o)] for o in oids if str(o) in found])
+    return req.model_copy(update={"content": block + req.content}) if block else req
+
 
 def _history_item(doc: dict) -> dict:
     """A stored message as the model sees it. A reply that asked the user to choose carries its
@@ -263,6 +286,7 @@ async def stream_message(req: SendMessageRequest, user: User = Depends(get_curre
     history_docs = await messages_col.find({"conversation_id": conv_id}).sort("created_at", 1).to_list(50)
     history = [_history_item(d) for d in history_docs[:-1]]  # exclude the just-inserted user msg from prefix
     has_tools = bool(req.mentions) or await user_has_enabled_connectors(user.id)
+    model_req = await _with_documents(req, user.id, history_docs)
 
     async def event_stream():
         yield f"data: {json.dumps({'type': 'conversation', 'conversation_id': conv_id, 'user_message_id': user_msg.id})}\n\n"
@@ -273,7 +297,7 @@ async def stream_message(req: SendMessageRequest, user: User = Depends(get_curre
         question_evt = None
         steps_by_id = {}
         try:
-            async for evt in _pick_response_stream(user, conv_id, req, history, has_tools):
+            async for evt in _pick_response_stream(user, conv_id, model_req, history, has_tools):
                 if evt["type"] == "meta":
                     provider = evt["provider"]
                     model = evt["model"]
@@ -437,8 +461,9 @@ async def send_message(
     model = None
     full_text = ""
     has_tools = bool(req.mentions) or await user_has_enabled_connectors(user.id)
+    model_req = await _with_documents(req, user.id, history_docs)
 
-    async for evt in _pick_response_stream(user, conv_id, req, history, has_tools):
+    async for evt in _pick_response_stream(user, conv_id, model_req, history, has_tools):
         # Client tapped Stop (or otherwise dropped the connection) — bail out
         # without saving an assistant message or spending credits, instead of
         # finishing the generation server-side regardless and having it

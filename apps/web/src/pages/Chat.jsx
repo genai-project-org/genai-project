@@ -11,7 +11,7 @@ import {
   Copy, Check, Search, Plus, Paperclip, X, ImageIcon, ChevronRight, Pencil, Flag,
   Share2, GraduationCap, Activity, Briefcase, Megaphone, Palette, Smile, Target, Plane,
   Mail, ListChecks, FolderOpen, Code2, Headset, ShoppingCart, CalendarDays, Users2,
-  Square, RotateCcw, ArrowDown, ThumbsUp, ThumbsDown,
+  Square, RotateCcw, ArrowDown, ThumbsUp, ThumbsDown, FileText,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import ReactMarkdown from 'react-markdown';
@@ -340,7 +340,7 @@ export default function Chat() {
     const text = (resending ? overrideText : input).trim();
     const sentAttachments = resending ? (overrideAttachments || []) : [...attachments];
     if ((!text && sentAttachments.length === 0) || streaming) return;
-    if (!text) { toast.error('Please add a message with your image'); return; }
+    if (!text) { toast.error('Please add a message with your file'); return; }
 
     if (!resending) { setInput(''); setAttachments([]); }
     setStreaming(true);
@@ -516,14 +516,18 @@ export default function Chat() {
     try {
       const uploaded = [];
       for (const file of files) {
-        if (!file.type.startsWith('image/')) { toast.error(`${file.name}: only images supported`); continue; }
         if (file.size > 8 * 1024 * 1024) { toast.error(`${file.name}: max 8MB`); continue; }
         const form = new FormData();
         form.append('file', file);
-        const { data } = await api.post('/uploads/image', form, {
-          headers: { 'Content-Type': 'multipart/form-data' },
-        });
-        uploaded.push({ url: data.url, content_type: data.content_type, filename: data.filename, key: data.key });
+        const headers = { 'Content-Type': 'multipart/form-data' };
+        if (file.type.startsWith('image/')) {
+          const { data } = await api.post('/uploads/image', form, { headers });
+          uploaded.push({ url: data.url, content_type: data.content_type, filename: data.filename, key: data.key });
+        } else {
+          // PDFs and text/code files: the server reads the text and we keep only a reference.
+          const { data } = await api.post('/uploads/document', form, { headers });
+          uploaded.push({ kind: 'document', doc_id: data.doc_id, filename: data.filename, content_type: data.content_type });
+        }
       }
       setAttachments((a) => [...a, ...uploaded]);
     } catch (err) {
@@ -751,7 +755,7 @@ export default function Chat() {
               <div className="mb-2 flex flex-wrap gap-2">
                 {attachments.map((att, idx) => (
                   <div key={idx} className="relative group inline-flex items-center gap-2 rounded-lg border border-border bg-card px-2 py-1.5 text-xs">
-                    <ImageIcon className="h-3.5 w-3.5 text-primary" />
+                    {att.kind === 'document' ? <FileText className="h-3.5 w-3.5 text-primary" /> : <ImageIcon className="h-3.5 w-3.5 text-primary" />}
                     <span className="truncate max-w-[120px]">{att.filename}</span>
                     <button
                       onClick={() => removeAttachment(idx)}
@@ -803,14 +807,14 @@ export default function Chat() {
                 rows={1}
                 className="min-h-[52px] max-h-[200px] resize-none border-0 focus-visible:ring-0 pr-24 pl-12 py-3.5"
               />
-              <input ref={fileInputRef} type="file" accept="image/*" multiple hidden onChange={handleFilePick} data-testid="chat-file-input" />
+              <input ref={fileInputRef} type="file" accept="image/*,application/pdf,.pdf,.txt,.md,.csv,.tsv,.json,.jsonl,.xml,.yaml,.yml,.toml,.ini,.log,.html,.css,.js,.jsx,.ts,.tsx,.py,.java,.c,.h,.cpp,.cs,.go,.rs,.rb,.php,.sh,.sql" multiple hidden onChange={handleFilePick} data-testid="chat-file-input" />
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={uploading || streaming}
                 className="absolute left-2 bottom-2.5 h-8 w-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
                 data-testid="chat-attach-btn"
-                title="Attach image"
+                title="Attach an image, PDF or text file"
               >
                 {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Paperclip className="h-4 w-4" />}
               </button>
@@ -924,7 +928,14 @@ function MessageBlock({ message, onEdit, onFlag, onRate, onRegenerate, onAnswer,
           {message.attachments && message.attachments.length > 0 && (
             <div className={cn('flex flex-wrap gap-2', isUser ? 'mb-2' : 'mb-3')}>
               {message.attachments.map((att, idx) => (
-                <img key={idx} src={att.url} alt={att.filename} className="rounded-lg max-h-48 max-w-full border border-border" />
+                att.kind === 'document' ? (
+                  <div key={idx} className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs">
+                    <FileText className="h-3.5 w-3.5 text-primary" />
+                    <span className="truncate max-w-[200px]">{att.filename}</span>
+                  </div>
+                ) : (
+                  <img key={idx} src={att.url} alt={att.filename} className="rounded-lg max-h-48 max-w-full border border-border" />
+                )
               ))}
             </div>
           )}

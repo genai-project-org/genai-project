@@ -1,0 +1,116 @@
+"""PDF / text attachments: upload extracts the text, and the model sees it on every later turn."""
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from services import ai_service
+from tests.unit.test_plain_chat_questions import FakeChat
+
+pytestmark = pytest.mark.integration
+
+
+def _upload(client, headers, name="notes.txt", data=b"The launch code is PINEAPPLE.", ctype="text/plain"):
+    return client.post("/api/uploads/document", files={"file": (name, data, ctype)}, headers=headers)
+
+
+def _attach(r):
+    d = r.json()
+    return {"kind": "document", "doc_id": d["doc_id"], "filename": d["filename"], "content_type": d["content_type"]}
+
+
+def _chat(client, headers, content, attachments=None, conversation_id=None):
+    r = client.post("/api/chat/stream", headers=headers, json={
+        "content": content, "attachments": attachments or [], "conversation_id": conversation_id})
+    assert r.status_code == 200, r.text
+    events = [json.loads(c[5:].strip()) for c in r.text.split("\n\n") if c.startswith("data:") and c[5:].strip().startswith("{")]
+    return events, next(e["conversation_id"] for e in events if e["type"] == "conversation")
+
+
+@pytest.fixture(autouse=True)
+def fake_model(monkeypatch):
+    FakeChat.script, FakeChat.calls = [], []
+    monkeypatch.setattr(ai_service, "LlmChat", FakeChat)
+
+    async def no_hint(_uid):
+        return ""
+    monkeypatch.setattr(ai_service, "_connector_hint_block", no_hint)
+    FakeChat.script = [([], [SimpleNamespace(type="text", text="ok")]) for _ in range(6)]
+
+
+def test_upload_returns_a_reference_not_the_text(client, auth_user):
+    _, _, headers = auth_user
+    r = _upload(client, headers)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["filename"] == "notes.txt" and body["kind"] == "document" and body["chars"] == 29
+    assert body["truncated"] is False and body["doc_id"]
+    assert "PINEAPPLE" not in r.text
+
+
+def test_upload_needs_login(client):
+    assert client.post("/api/uploads/document", files={"file": ("a.txt", b"x", "text/plain")}).status_code in (401, 403)
+
+
+@pytest.mark.parametrize("name, data, ctype, fragment", [
+    ("pic.png", b"\x89PNG", "image/png", "Unsupported"),
+    ("empty.txt", b"  ", "text/plain", "empty"),
+    ("bin.txt", b"a\x00b" * 50, "text/plain", "binary"),
+    ("bad.pdf", b"not a pdf", "application/pdf", "PDF"),
+])
+def test_unusable_files_are_rejected_with_a_reason(client, auth_user, name, data, ctype, fragment):
+    _, _, headers = auth_user
+    r = _upload(client, headers, name, data, ctype)
+    assert r.status_code == 400 and fragment in r.json()["detail"]
+
+
+def test_oversize_upload_is_rejected(client, auth_user):
+    _, _, headers = auth_user
+    r = _upload(client, headers, "big.txt", b"a" * (8 * 1024 * 1024 + 1))
+    assert r.status_code == 400 and "large" in r.json()["detail"].lower()
+
+
+def test_the_model_sees_the_document_but_the_saved_message_stays_clean(client, auth_user):
+    _, _, headers = auth_user
+    att = _attach(_upload(client, headers))
+    _, conv_id = _chat(client, headers, "What is the launch code?", [att])
+
+    sent = FakeChat.calls[0]["messages"][0]["content"]
+    assert "PINEAPPLE" in sent and 'name="notes.txt"' in sent and "What is the launch code?" in sent
+
+    detail = client.get(f"/api/chat/conversations/{conv_id}", headers=headers).json()
+    user_msg = [m for m in detail["messages"] if m["role"] == "user"][0]
+    assert user_msg["content"] == "What is the launch code?"
+    assert user_msg["attachments"][0]["doc_id"] == att["doc_id"]
+
+
+def test_later_turns_still_see_the_document_without_reattaching(client, auth_user):
+    _, _, headers = auth_user
+    att = _attach(_upload(client, headers))
+    _, conv_id = _chat(client, headers, "Read this", [att])
+    _chat(client, headers, "And what did it say again?", conversation_id=conv_id)
+    assert "PINEAPPLE" in FakeChat.calls[1]["messages"][0]["content"]
+
+
+def test_a_document_from_another_user_is_ignored(client, auth_user, register_user):
+    _, _, headers = auth_user
+    _, _, other_headers = register_user()
+    theirs = _attach(_upload(client, other_headers, data=b"SECRET OF SOMEONE ELSE"))
+    _chat(client, headers, "Summarise it", [theirs])
+    assert "SECRET OF SOMEONE ELSE" not in FakeChat.calls[0]["messages"][0]["content"]
+
+
+def test_a_made_up_document_id_is_ignored_not_an_error(client, auth_user):
+    _, _, headers = auth_user
+    events, _ = _chat(client, headers, "hi", [{"kind": "document", "doc_id": "000000000000000000000000", "filename": "x.txt"}])
+    assert events[-1]["type"] in ("saved", "done")
+    _chat(client, headers, "hi again", [{"kind": "document", "doc_id": "not-an-id", "filename": "x.txt"}])
+
+
+def test_a_pdf_round_trips(client, auth_user):
+    from fpdf import FPDF
+    pdf = FPDF(); pdf.add_page(); pdf.set_font("Helvetica", size=12); pdf.multi_cell(0, 8, "Invoice total is 4242 rupees")
+    _, _, headers = auth_user
+    att = _attach(_upload(client, headers, "invoice.pdf", bytes(pdf.output()), "application/pdf"))
+    _chat(client, headers, "What is the total?", [att])
+    assert "4242" in FakeChat.calls[0]["messages"][0]["content"]

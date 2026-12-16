@@ -357,3 +357,80 @@ describe('Thumbs feedback', () => {
     expect(screen.queryByRole('button', { name: /good response/i })).not.toBeInTheDocument();
   });
 });
+
+describe('Document attachments', () => {
+  const pick = async (file) => {
+    fireEvent.change(await screen.findByTestId('chat-file-input'), { target: { files: [file] } });
+  };
+  const DOC = { doc_id: 'd1', kind: 'document', filename: 'notes.txt', content_type: 'text/plain', chars: 29, truncated: false };
+
+  test('a text or PDF file is uploaded as a document and shows as a chip; sending carries its id, not its text', async () => {
+    const { calls } = fakeStream();
+    api.post.mockResolvedValue({ data: DOC });
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    await pick(new File(['hello'], 'notes.txt', { type: 'text/plain' }));
+
+    expect(await screen.findByText('notes.txt')).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledWith('/uploads/document', expect.any(FormData), expect.anything());
+
+    await send('summarise this');
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body.attachments).toEqual([
+      { kind: 'document', doc_id: 'd1', filename: 'notes.txt', content_type: 'text/plain' },
+    ]);
+  });
+
+  test('images still go to the image endpoint', async () => {
+    api.post.mockResolvedValue({ data: { url: 'http://img/1.png', content_type: 'image/png', filename: 'a.png', key: 'k' } });
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    await pick(new File(['x'], 'a.png', { type: 'image/png' }));
+    await screen.findByText('a.png');
+    expect(api.post).toHaveBeenCalledWith('/uploads/image', expect.any(FormData), expect.anything());
+  });
+
+  test('the server explains why a file was refused, and nothing is attached', async () => {
+    const { toast } = await import('sonner');
+    api.post.mockRejectedValue({ response: { data: { detail: 'Unsupported file type.' } } });
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    await pick(new File(['x'], 'tool.exe', { type: 'application/x-msdownload' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Unsupported file type.'));
+    expect(screen.queryByText('tool.exe')).not.toBeInTheDocument();
+  });
+
+  test('a file over 8MB is refused before uploading', async () => {
+    const { toast } = await import('sonner');
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    const big = new File(['x'], 'huge.pdf', { type: 'application/pdf' });
+    Object.defineProperty(big, 'size', { value: 9 * 1024 * 1024 });
+    await pick(big);
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/8MB/)));
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  test('a document can be removed before sending', async () => {
+    api.post.mockResolvedValue({ data: DOC });
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    await pick(new File(['hello'], 'notes.txt', { type: 'text/plain' }));
+    const chip = (await screen.findByText('notes.txt')).closest('div');
+    fireEvent.click(within(chip).getByRole('button'));
+    expect(screen.queryByText('notes.txt')).not.toBeInTheDocument();
+  });
+
+  test('a saved message with a document shows a file chip, not a broken image', async () => {
+    mockApi({
+      conversations: [{ id: 'c9', title: 'Docs chat', updated_at: new Date().toISOString() }],
+      detail: {
+        conversation: { id: 'c9', title: 'Docs chat' },
+        messages: [
+          { id: 'm1', role: 'user', content: 'what is the code?', attachments: [DOC] },
+          { id: 'm2', role: 'assistant', content: 'PINEAPPLE' },
+        ],
+      },
+    });
+    fakeStream();
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    fireEvent.click(await screen.findByText('Docs chat'));
+    expect(await screen.findByText('notes.txt')).toBeInTheDocument();
+    expect(document.querySelector('img[alt="notes.txt"]')).toBeNull();
+  });
+});

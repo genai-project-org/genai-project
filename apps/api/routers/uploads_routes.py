@@ -5,6 +5,9 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from auth import get_current_user
 from models import User
 from services.storage_service import upload_bytes, get_signed_url, is_configured
+from services.documents import DocumentError, MAX_UPLOAD_BYTES as MAX_DOC_BYTES, extract_text
+from db import chat_documents_col
+from db import now_utc
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/uploads", tags=["uploads"])
@@ -33,4 +36,26 @@ async def upload_image(file: UploadFile = File(...), user: User = Depends(get_cu
         "content_type": file.content_type,
         "size": len(data),
         "filename": file.filename,
+    }
+
+
+@router.post("/document")
+async def upload_document(file: UploadFile = File(...), user: User = Depends(get_current_user)):
+    """A PDF or text/code file for the chat. Its text is extracted now and kept in Mongo, so this
+    needs no file storage; the chat later shows the text to the model."""
+    data = await file.read(MAX_DOC_BYTES + 1)
+    if len(data) > MAX_DOC_BYTES:
+        raise HTTPException(400, "File too large. Max 8MB.")
+    try:
+        text, truncated = extract_text(file.filename or "", file.content_type or "", data)
+    except DocumentError as e:
+        raise HTTPException(400, str(e))
+    filename = (file.filename or "document")[:200]
+    res = await chat_documents_col.insert_one({
+        "user_id": user.id, "filename": filename, "content_type": file.content_type or "",
+        "text": text, "truncated": truncated, "chars": len(text), "created_at": now_utc().isoformat(),
+    })
+    return {
+        "doc_id": str(res.inserted_id), "kind": "document", "filename": filename,
+        "content_type": file.content_type or "", "chars": len(text), "truncated": truncated,
     }
