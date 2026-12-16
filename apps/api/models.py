@@ -139,7 +139,12 @@ class Message(BaseDocument):
     steps: List[Dict[str, Any]] = Field(default_factory=list)
     # Options the assistant asked the user to choose from ({"questions": [{question, options, multi_select}]})
     question: Optional[Dict[str, Any]] = None
+    feedback: Optional[Literal["up", "down"]] = None  # thumbs on an assistant reply
     created_at: str = Field(default_factory=lambda: now_utc().isoformat())
+
+
+class MessageFeedbackRequest(BaseModel):
+    value: Optional[Literal["up", "down"]]   # required, but null clears the rating
 
 
 class SendMessageRequest(BaseModel):

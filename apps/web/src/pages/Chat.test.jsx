@@ -274,3 +274,86 @@ describe('Questions with options', () => {
     expect(screen.getByRole('radio', { name: 'Yes' })).toBeEnabled();   // the latest is still open
   });
 });
+
+describe('Thumbs feedback', () => {
+  const detail = (extra = {}) => ({
+    conversation: { id: 'c9', title: 'Rated chat' },
+    messages: [
+      { id: 'm1', role: 'user', content: 'hello' },
+      { id: 'm2', role: 'assistant', content: 'Hi there', ...extra },
+    ],
+  });
+  const open = async (extra) => {
+    mockApi({ conversations: [{ id: 'c9', title: 'Rated chat', updated_at: new Date().toISOString() }], detail: detail(extra) });
+    fakeStream();
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    fireEvent.click(await screen.findByText('Rated chat'));
+    await screen.findByText('Hi there');
+  };
+  const up = () => screen.getByRole('button', { name: /good response/i });
+  const down = () => screen.getByRole('button', { name: /bad response/i });
+
+  test('a thumb posts the rating and shows as pressed; the other thumb stays off', async () => {
+    await open();
+    api.post.mockResolvedValue({ data: { feedback: 'up' } });
+    fireEvent.click(up());
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith('/chat/messages/m2/feedback', { value: 'up' }));
+    expect(up()).toHaveAttribute('aria-pressed', 'true');
+    expect(down()).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  test('clicking the same thumb again clears the rating; the other thumb switches it', async () => {
+    await open({ feedback: 'up' });
+    expect(up()).toHaveAttribute('aria-pressed', 'true');
+
+    api.post.mockResolvedValue({ data: { feedback: null } });
+    fireEvent.click(up());
+    await waitFor(() => expect(api.post).toHaveBeenLastCalledWith('/chat/messages/m2/feedback', { value: null }));
+    expect(up()).toHaveAttribute('aria-pressed', 'false');
+
+    api.post.mockResolvedValue({ data: { feedback: 'down' } });
+    fireEvent.click(down());
+    await waitFor(() => expect(api.post).toHaveBeenLastCalledWith('/chat/messages/m2/feedback', { value: 'down' }));
+    expect(down()).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  test('if saving fails the rating goes back and the user is told', async () => {
+    const { toast } = await import('sonner');
+    await open({ feedback: 'up' });
+    api.post.mockRejectedValue({ response: { data: { detail: 'nope' } } });
+    fireEvent.click(down());
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    expect(up()).toHaveAttribute('aria-pressed', 'true');
+    expect(down()).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  test('a reply that has just streamed can be rated once the server reports its id', async () => {
+    const { streams } = fakeStream();
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    await send('hi');
+    await waitFor(() => expect(streams).toHaveLength(1));
+    await act(async () => {
+      streams[0].push({ type: 'conversation', conversation_id: 'c1', user_message_id: 'u1' });
+      streams[0].push({ type: 'delta', content: 'Fresh reply' });
+      streams[0].push({ type: 'saved', assistant_message_id: 'a77', balance: 10 });
+      streams[0].close();
+    });
+    await screen.findByText('Fresh reply');
+    api.post.mockResolvedValue({ data: { feedback: 'up' } });
+    fireEvent.click(up());
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith('/chat/messages/a77/feedback', { value: 'up' }));
+  });
+
+  test('your own messages and a reply with no saved id have no thumbs', async () => {
+    const { streams } = fakeStream();
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    await send('hi');
+    await waitFor(() => expect(streams).toHaveLength(1));
+    await act(async () => {
+      streams[0].push({ type: 'delta', content: 'No id yet' });
+      streams[0].close();
+    });
+    await screen.findByText('No id yet');
+    expect(screen.queryByRole('button', { name: /good response/i })).not.toBeInTheDocument();
+  });
+});

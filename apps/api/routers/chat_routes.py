@@ -10,7 +10,7 @@ from bson import ObjectId
 from auth import get_current_user
 from db import conversations_col, messages_col, ai_requests_col, now_iso
 from models import (
-    SendMessageRequest, RenameConversationRequest, Conversation, Message, User
+    SendMessageRequest, RenameConversationRequest, MessageFeedbackRequest, Conversation, Message, User
 )
 from services.credit_service import has_credits, deduct_credits
 from services.pricing_engine import spend, resolve_cost
@@ -156,6 +156,21 @@ async def toggle_message_flag(message_id: str, user: User = Depends(get_current_
     flagged = not msg.get("flagged", False)
     await messages_col.update_one({"_id": msg["_id"]}, {"$set": {"flagged": flagged}})
     return {"flagged": flagged}
+
+
+@router.post("/messages/{message_id}/feedback")
+async def set_message_feedback(message_id: str, req: MessageFeedbackRequest, user: User = Depends(get_current_user)):
+    """Thumbs up/down on one of the user's own assistant replies; null clears it."""
+    try:
+        msg = await messages_col.find_one({"_id": ObjectId(message_id), "user_id": user.id})
+    except Exception:
+        raise HTTPException(400, "Invalid message id")
+    if not msg:
+        raise HTTPException(404, "Message not found")
+    if msg.get("role") != "assistant":
+        raise HTTPException(400, "Only assistant replies can be rated")
+    await messages_col.update_one({"_id": msg["_id"]}, {"$set": {"feedback": req.value}})
+    return {"feedback": req.value}
 
 
 @router.get("/flagged")

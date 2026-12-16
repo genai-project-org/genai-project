@@ -11,7 +11,7 @@ import {
   Copy, Check, Search, Plus, Paperclip, X, ImageIcon, ChevronRight, Pencil, Flag,
   Share2, GraduationCap, Activity, Briefcase, Megaphone, Palette, Smile, Target, Plane,
   Mail, ListChecks, FolderOpen, Code2, Headset, ShoppingCart, CalendarDays, Users2,
-  Square, RotateCcw, ArrowDown,
+  Square, RotateCcw, ArrowDown, ThumbsUp, ThumbsDown,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import ReactMarkdown from 'react-markdown';
@@ -243,6 +243,19 @@ export default function Chat() {
     }
   };
 
+  // Thumbs up/down on a reply: click again to clear. Shown at once, put back if the save fails.
+  const rateMessage = async (message, value) => {
+    const next = message.feedback === value ? null : value;
+    const set = (feedback) => setMessages((m) => m.map((x) => (x.id === message.id ? { ...x, feedback } : x)));
+    set(next);
+    try {
+      await api.post(`/chat/messages/${message.id}/feedback`, { value: next });
+    } catch (e) {
+      set(message.feedback ?? null);
+      toast.error(e.response?.data?.detail || 'Could not save your feedback');
+    }
+  };
+
   // Editing a prompt drops it and everything after it, then resends — same as starting the
   // conversation over from that point. The server truncates first so its history matches
   // what the user sees; if that fails we resend nothing rather than duplicate the thread.
@@ -349,6 +362,7 @@ export default function Chat() {
     let finalMeta = null;
     let finalPlan = null;
     let finalQuestion = null;
+    let savedId = null;
     const stepMap = new Map();
     try {
       const res = await fetch(`${API_BASE}/chat/stream`, {
@@ -421,6 +435,7 @@ export default function Chat() {
               // service's tool is being called — not part of the saved reply.
               setToolStatus(obj.message);
             } else if (obj.type === 'saved') {
+              savedId = obj.assistant_message_id || null;
               // The stream carries the new balance, so no extra GET /wallet/ round-trip.
               if (typeof obj.balance === 'number') dispatch(setWalletBalance(obj.balance));
             }
@@ -431,7 +446,7 @@ export default function Chat() {
       if (!finalText && stepMap.size > 0) finalText = errText || 'The run ended before a final answer was produced.';
       if (finalText) {
         setMessages((m) => [...m, {
-          id: 'asst-' + Date.now(), role: 'assistant', content: finalText,
+          id: savedId || 'asst-' + Date.now(), role: 'assistant', content: finalText,
           provider: finalMeta?.provider, model: finalMeta?.model,
           plan: finalPlan, steps: [...stepMap.values()], question: finalQuestion,
         }]);
@@ -690,6 +705,7 @@ export default function Chat() {
                 message={m}
                 onEdit={streaming ? undefined : editMessage}
                 onFlag={toggleFlag}
+                onRate={rateMessage}
                 onRegenerate={!streaming && m.role === 'assistant' && i === messages.length - 1 ? regenerate : undefined}
                 onAnswer={(text) => handleSend(text)}
                 answered={i < messages.length - 1}
@@ -832,7 +848,7 @@ export default function Chat() {
   );
 }
 
-function MessageBlock({ message, onEdit, onFlag, onRegenerate, onAnswer, answered, answerText, answerDisabled }) {
+function MessageBlock({ message, onEdit, onFlag, onRate, onRegenerate, onAnswer, answered, answerText, answerDisabled }) {
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(message.content);
@@ -934,6 +950,21 @@ function MessageBlock({ message, onEdit, onFlag, onRegenerate, onAnswer, answere
               <button onClick={copy} className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1.5">
                 {copied ? <><Check className="h-3 w-3" /> Copied</> : <><Copy className="h-3 w-3" /> Copy</>}
               </button>
+              {onRate && !message.stopped && hasRow && !String(message.id).startsWith('asst-') && (
+                <>
+                  {[['up', 'Good response', ThumbsUp], ['down', 'Bad response', ThumbsDown]].map(([value, label, Icon]) => (
+                    <button
+                      key={value}
+                      onClick={() => onRate(message, value)}
+                      aria-label={label}
+                      aria-pressed={message.feedback === value}
+                      className={cn('text-xs flex items-center', message.feedback === value ? 'text-primary' : 'text-muted-foreground hover:text-foreground')}
+                    >
+                      <Icon className={cn('h-3.5 w-3.5', message.feedback === value && 'fill-current')} />
+                    </button>
+                  ))}
+                </>
+              )}
               {onRegenerate && (
                 <button
                   onClick={onRegenerate}
