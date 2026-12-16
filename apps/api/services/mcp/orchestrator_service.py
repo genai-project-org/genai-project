@@ -34,6 +34,7 @@ import time
 from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 
 from db import mcp_audit_log_col, mcp_connections_col, now_iso
+from services.ai_service import resolve_provider_model
 from services.llm_client import LlmChat
 from services.mcp.client_host import ConnectorSessionPool, split_namespaced
 from services.mcp.registry import connector_catalog_summary, get_connector
@@ -45,6 +46,31 @@ DEFAULT_TOOL_MODEL = "claude-sonnet-5"
 # Demo mode hides raw provider error text from step details (the friendly
 # message is always shown) so a failed call on stage never shows a stack/JSON dump.
 DEMO_MODE = os.environ.get("MCP_DEMO_MODE", "").lower() in ("1", "true", "yes")
+
+def resolve_tool_model(model_id: Optional[str]) -> Tuple[str, Optional[str]]:
+    """The model a Workspace run uses, and a notice when the pick can't be honored.
+
+    The tool loop speaks Anthropic's tool-use protocol, so only Claude picks apply. Anything else
+    (an OpenAI/Gemini pick) runs on DEFAULT_TOOL_MODEL, with a notice so the user isn't misled.
+    Auto-routing (None / "iema") and unknown ids just use the default, with no notice.
+    """
+    resolved = resolve_provider_model(model_id)
+    if not resolved:
+        return DEFAULT_TOOL_MODEL, None
+    provider, model = resolved
+    if provider == "anthropic":
+        return model, None
+    return DEFAULT_TOOL_MODEL, (
+        f"AI Workspace actions run on Claude, so {model} wasn't used for this request. "
+        f"Using {DEFAULT_TOOL_MODEL}."
+    )
+
+
+from services.ask_user import (  # noqa: F401  (re-exported: the Workspace tests import them from here)
+    ASK_USER_DEFAULT_LEAD_IN, ASK_USER_TOOL, ASK_USER_TOOL_NAME, MAX_OPTIONS, MAX_QUESTIONS,
+    MIN_OPTIONS, normalize_questions, with_ask_user,
+)
+
 
 SYSTEM_PROMPT_TEMPLATE = """You are an assistant that performs real actions on the user's behalf across \
 third-party services they've explicitly connected. You may ONLY act within the connected services listed \
@@ -70,7 +96,11 @@ JSON or stack traces).
 5. If the request needs a service that isn't connected, tell the user plainly which one to connect, with a \
 markdown link exactly like this: [Connectors page](/connectors) — don't attempt it or pretend you did it.
 6. Finish with a clear, concise plain-language answer of what you did or found — the user sees a live \
-timeline of your tool calls, so don't repeat raw tool output; summarize it."""
+timeline of your tool calls, so don't repeat raw tool output; summarize it.
+7. If the request is ambiguous in a way that changes what you would do (which channel, repo, person or date; \
+several plausible readings) and a read-only lookup can't settle it, call ask_user with 2 to 6 concrete options \
+instead of guessing. First look things up with your tools to offer real options (for example the actual channel \
+names). Never ask what you can find out yourself, and ask at most 3 questions at once."""
 
 
 # Tool names (generic across every connector) that are destructive or irreversible
@@ -249,6 +279,9 @@ async def _orchestrate(
     user_id: str, prompt: str, history: List[Dict[str, str]], model: str, max_tokens: int,
     mentions: Optional[List[str]] = None,
 ) -> AsyncGenerator[Dict[str, Any], None]:
+    model, model_notice = resolve_tool_model(model)
+    if model_notice:
+        yield {"type": "warn", "message": model_notice}
     connected_all = await _connected_connector_ids(user_id)
     mentioned = [m for m in dict.fromkeys(mentions or []) if get_connector(m)]
     step_counter = 0
@@ -299,15 +332,23 @@ async def _orchestrate(
                 raw="Details hidden in demo mode." if DEMO_MODE else raw,
             )
 
+        tools = with_ask_user(tools)
         system_prompt = _build_system_prompt(connector_ids, connected_names, mentioned)
         chat = LlmChat(system_message=system_prompt).with_model("anthropic", model, max_tokens=max_tokens)
         messages: List[dict] = [{"role": h["role"], "content": h["content"]} for h in history]
         messages.append({"role": "user", "content": prompt})
         final_text = ""
         plan_sent = False
+        answer_streamed = False   # the text currently on screen reached the client as live deltas
 
         for _ in range(MAX_TOOL_ITERATIONS):
-            resp = await chat.create_with_tools(messages, tools, system=system_prompt)
+            resp = None
+            async for kind, payload in chat.stream_with_tools(messages, tools, system=system_prompt):
+                if kind == "delta":
+                    answer_streamed = True
+                    yield {"type": "delta", "content": payload}
+                else:
+                    resp = payload
             messages.append({"role": "assistant", "content": resp.content})
 
             tool_uses = [b for b in resp.content if getattr(b, "type", None) == "tool_use"]
@@ -317,6 +358,26 @@ async def _orchestrate(
             if not tool_uses:
                 break
 
+            # ask_user ends the turn: show the question, run nothing else this turn. A malformed call
+            # is returned to the model as an error so it can ask again properly.
+            ask_calls = [tu for tu in tool_uses if tu.name == ASK_USER_TOOL_NAME]
+            asked = next(((tu, qs) for tu in ask_calls if (qs := normalize_questions(tu.input))), None)
+            if asked:
+                final_text = text or ASK_USER_DEFAULT_LEAD_IN
+                yield {"type": "question", "id": asked[0].id, "questions": asked[1]}
+                break
+            tool_uses = [tu for tu in tool_uses if tu.name != ASK_USER_TOOL_NAME]
+            ask_errors = [{
+                "type": "tool_result", "tool_use_id": tu.id, "is_error": True,
+                "content": (f"ask_user needs 1 to {MAX_QUESTIONS} questions, each with {MIN_OPTIONS} to "
+                            f"{MAX_OPTIONS} distinct options. Fix it and call it again, or continue without asking."),
+            } for tu in ask_calls]
+
+            if answer_streamed:
+                # Tools follow, so the text that just streamed was a plan, not the answer: tell the
+                # client to clear it (it moves into the timeline's plan below).
+                yield {"type": "reset"}
+                answer_streamed = False
             if text and not plan_sent:
                 plan_sent = True
                 yield _parse_plan(text)
@@ -329,7 +390,7 @@ async def _orchestrate(
                 prepared.append((f"s{step_counter}", step_counter, connector_id, bare, tu))
                 yield _step_payload(f"s{step_counter}", step_counter, "pending", connector_id, bare, tu.input)
 
-            tool_results = []
+            tool_results = list(ask_errors)
             for step_id, index, connector_id, bare, tu in prepared:
                 if needs_confirmation(bare):
                     yield _step_payload(
@@ -355,7 +416,8 @@ async def _orchestrate(
                 break
 
     final = final_text or "I wasn't able to produce a response — please try rephrasing your request."
-    yield {"type": "delta", "content": final}
+    if not answer_streamed:   # a provider that can't stream, or the step limit ended on a tool call
+        yield {"type": "delta", "content": final}
     yield {"type": "done", "content": final, "provider": "anthropic", "model": model}
 
 
@@ -389,8 +451,11 @@ async def run_prompt(user_id: str, prompt: str, mentions: Optional[List[str]] = 
     steps: Dict[str, Dict[str, Any]] = {}
     reply = ""
     plan: Optional[Dict[str, Any]] = None
+    question: Optional[Dict[str, Any]] = None
     try:
         async for evt in _orchestrate(user_id, prompt, [], DEFAULT_TOOL_MODEL, max_tokens=2048, mentions=mentions):
+            if evt["type"] == "question":
+                question = {"questions": evt["questions"]}
             if evt["type"] == "step":
                 steps[evt["id"]] = evt
             elif evt["type"] == "plan":
@@ -403,6 +468,7 @@ async def run_prompt(user_id: str, prompt: str, mentions: Optional[List[str]] = 
     return {
         "reply": reply,
         "plan": plan,
+        "question": question,
         "steps": ordered,
         "tool_calls": [
             {"connector_id": s["connector_id"], "tool_name": s["tool"], "arguments": s["args"],

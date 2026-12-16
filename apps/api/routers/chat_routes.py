@@ -1,5 +1,6 @@
 """Chat/AI Workspace routes with streaming."""
 import os
+import asyncio
 import json
 import logging
 from typing import Optional
@@ -19,9 +20,20 @@ from services.ai_service import (
 )
 from services.mcp.orchestrator_service import stream_prompt_with_tools, user_has_enabled_connectors
 from services.workspace_status import ensure_workspace_open
+from services.chat_title import maybe_retitle
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
+
+# Strong references to fire-and-forget tasks, so they aren't garbage-collected mid-run.
+_background_tasks: set = set()
+
+
+def _run_in_background(coro) -> None:
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
 
 def _pick_response_stream(user: User, conv_id: str, req: SendMessageRequest, history: list, has_tools: bool):
     """Routes to the MCP tool-loop when the user has any enabled connector,
@@ -31,8 +43,20 @@ def _pick_response_stream(user: User, conv_id: str, req: SendMessageRequest, his
     regardless of which one actually ran.
     """
     if has_tools:
-        return stream_prompt_with_tools(user.id, conv_id, req.content, history, mentions=req.mentions)
+        return stream_prompt_with_tools(user.id, conv_id, req.content, history, model=req.model, mentions=req.mentions)
     return stream_ai_response(conv_id, req.content, history, req.model, attachments=req.attachments, user_id=user.id)
+
+def _history_item(doc: dict) -> dict:
+    """A stored message as the model sees it. A reply that asked the user to choose carries its
+    question as structured data, not text, so spell it out; otherwise the user's answer ("Web")
+    would arrive with no hint of what it answers."""
+    content = doc["content"]
+    asked = (doc.get("question") or {}).get("questions") or []
+    if asked:
+        lines = [f"- {q['question']} (options: {', '.join(q['options'])})" for q in asked]
+        content = f"{content}\n\n[I asked the user to choose:]\n" + "\n".join(lines)
+    return {"role": doc["role"], "content": content}
+
 
 CREDIT_COST_MESSAGE = float(os.environ.get("CREDIT_COST_MESSAGE", "1"))
 
@@ -222,7 +246,7 @@ async def stream_message(req: SendMessageRequest, user: User = Depends(get_curre
 
     # Load history
     history_docs = await messages_col.find({"conversation_id": conv_id}).sort("created_at", 1).to_list(50)
-    history = [{"role": d["role"], "content": d["content"]} for d in history_docs[:-1]]  # exclude the just-inserted user msg from prefix
+    history = [_history_item(d) for d in history_docs[:-1]]  # exclude the just-inserted user msg from prefix
     has_tools = bool(req.mentions) or await user_has_enabled_connectors(user.id)
 
     async def event_stream():
@@ -231,6 +255,7 @@ async def stream_message(req: SendMessageRequest, user: User = Depends(get_curre
         model = None
         full_text = ""
         plan_evt = None
+        question_evt = None
         steps_by_id = {}
         try:
             async for evt in _pick_response_stream(user, conv_id, req, history, has_tools):
@@ -253,6 +278,11 @@ async def stream_message(req: SendMessageRequest, user: User = Depends(get_curre
                     elif evt["type"] == "step":
                         steps_by_id[evt["id"]] = {k: v for k, v in evt.items() if k != "type"}
                     yield f"data: {json.dumps(evt)}\n\n"
+                elif evt["type"] == "question":
+                    # The model asked the user to choose: forwarded live and kept on the saved reply,
+                    # so reopening the conversation re-renders the card.
+                    question_evt = {"questions": evt["questions"]}
+                    yield f"data: {json.dumps(evt)}\n\n"
                 elif evt["type"] == "warn":
                     yield f"data: {json.dumps(evt)}\n\n"
                 elif evt["type"] == "error":
@@ -270,6 +300,7 @@ async def stream_message(req: SendMessageRequest, user: User = Depends(get_curre
                     model=model,
                     credits_used=total_cost,
                     plan=plan_evt,
+                    question=question_evt,
                     steps=[s for s in steps_by_id.values() if s["status"] in ("done", "failed", "needs_connect", "awaiting_confirm")],
                 )
                 asst_res = await messages_col.insert_one(asst_msg.to_mongo())
@@ -307,6 +338,8 @@ async def stream_message(req: SendMessageRequest, user: User = Depends(get_curre
                     "created_at": now_iso(),
                 })
                 yield f"data: {json.dumps({'type': 'saved', 'assistant_message_id': str(asst_res.inserted_id), 'credits_used': total_cost, 'balance': balance})}\n\n"
+                # Give a new chat a real title (no-op when it already has one the user chose).
+                _run_in_background(maybe_retitle(conv_id, req.content, full_text))
         except Exception as e:
             logger.exception("Chat stream error")
             yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
@@ -383,13 +416,7 @@ async def send_message(
         .to_list(50)
     )
 
-    history = [
-        {
-            "role": d["role"],
-            "content": d["content"],
-        }
-        for d in history_docs[:-1]
-    ]
+    history = [_history_item(d) for d in history_docs[:-1]]
 
     provider = None
     model = None

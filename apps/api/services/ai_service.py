@@ -6,6 +6,9 @@ from typing import AsyncGenerator, List, Dict, Optional
 import httpx
 from services.llm_client import LlmChat, UserMessage, TextDelta, StreamDone, ImageContent
 from services.capability_manifest import with_capability
+from services.ask_user import (
+    ASK_USER_DEFAULT_LEAD_IN, ASK_USER_TOOL, ASK_USER_TOOL_NAME, CLARIFY_RULE, normalize_questions,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -196,8 +199,11 @@ async def _connector_hint_block(user_id: str) -> str:
     )
 
 
-async def _build_chat(session_id: str, provider: str, model: str, user_id: Optional[str] = None) -> LlmChat:
+async def _build_chat(session_id: str, provider: str, model: str, user_id: Optional[str] = None,
+                      can_ask: bool = False) -> LlmChat:
     system = with_capability(SYSTEM_PROMPT)
+    if can_ask:
+        system += CLARIFY_RULE
     if user_id:
         try:
             system += "\n\n" + await _connector_hint_block(user_id)
@@ -220,6 +226,31 @@ async def _url_to_base64(url: str) -> Optional[str]:
     except Exception as e:
         logger.warning(f"Failed fetching image {url}: {e}")
     return None
+
+
+async def _stream_with_questions(chat: LlmChat, prompt: str, provider: str, model: str) -> AsyncGenerator[Dict, None]:
+    """One streamed Claude reply that may end in an ask_user call: the text streams as usual, and a
+    valid question becomes a "question" event (the reply then reads as a lead-in to the options)."""
+    resp = None
+    streamed = ""
+    async for kind, payload in chat.stream_with_tools([{"role": "user", "content": prompt}], [ASK_USER_TOOL]):
+        if kind == "delta":
+            streamed += payload
+            yield {"type": "delta", "content": payload}
+        else:
+            resp = payload
+    blocks = list(getattr(resp, "content", None) or [])
+    text = streamed or "\n".join(b.text for b in blocks if getattr(b, "type", None) == "text").strip()
+    asked = next(((b, qs) for b in blocks
+                  if getattr(b, "type", None) == "tool_use" and b.name == ASK_USER_TOOL_NAME
+                  and (qs := normalize_questions(b.input))), None)
+    if not text:
+        text = ASK_USER_DEFAULT_LEAD_IN if asked else "I wasn't able to produce a response — please try rephrasing your request."
+    if not streamed:
+        yield {"type": "delta", "content": text}
+    if asked:
+        yield {"type": "question", "id": asked[0].id, "questions": asked[1]}
+    yield {"type": "done", "content": text, "provider": provider, "model": model}
 
 
 async def stream_ai_response(
@@ -255,11 +286,18 @@ async def stream_ai_response(
     for provider, model in providers_to_try:
         tried.append(f"{provider}:{model}")
         try:
-            chat = await _build_chat(session_id, provider, model, user_id=user_id)
+            # Claude (without images, which the tool call can't carry) may ask the user to choose
+            # when a request is too vague; everything else takes the original single-call path.
+            can_ask = provider == "anthropic" and not image_contents
+            chat = await _build_chat(session_id, provider, model, user_id=user_id, can_ask=can_ask)
             prefix = _history_prefix(history)
             final_text = (prefix + "\n\nUser: " + user_message) if prefix else user_message
-            um = UserMessage(text=final_text, file_contents=image_contents or None)
             yield {"type": "meta", "provider": provider, "model": model}
+            if can_ask:
+                async for evt in _stream_with_questions(chat, final_text, provider, model):
+                    yield evt
+                return
+            um = UserMessage(text=final_text, file_contents=image_contents or None)
             full_text = ""
             async for event in chat.stream_message(um):
                 if isinstance(event, TextDelta):

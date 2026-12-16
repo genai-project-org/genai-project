@@ -137,6 +137,8 @@ class Message(BaseDocument):
     # Workspace orchestration timeline (plan + tool steps) for assistant replies that used connectors
     plan: Optional[Dict[str, Any]] = None
     steps: List[Dict[str, Any]] = Field(default_factory=list)
+    # Options the assistant asked the user to choose from ({"questions": [{question, options, multi_select}]})
+    question: Optional[Dict[str, Any]] = None
     created_at: str = Field(default_factory=lambda: now_utc().isoformat())
 
 

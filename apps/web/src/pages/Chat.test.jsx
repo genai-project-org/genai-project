@@ -1,0 +1,276 @@
+// Behaviour tests for the AI Workspace chat page: Stop, live-text reset, Regenerate,
+// date-grouped history and the cleaner empty state. The axios client and `fetch` (the SSE
+// stream) are faked; assertions go through what the user sees.
+import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { renderWithProviders } from '@/test/test-utils';
+import { CHAT } from '@/constants/testIds';
+
+vi.mock('@/lib/api', () => ({
+  API_BASE: 'http://api.test/api',
+  default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() },
+}));
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
+
+import api from '@/lib/api';
+import Chat from './Chat';
+
+const AUTH = { auth: { access_token: 'tok', refresh_token: 'r', user: { id: 'u' } } };
+const MODELS = [{ id: 'claude-sonnet-5', name: 'Claude Sonnet 5', label: 'Smart', default: true, locked: false }];
+
+function mockApi({ conversations = [], detail } = {}) {
+  api.get.mockImplementation((url) => {
+    if (url === '/chat/conversations') return Promise.resolve({ data: { items: conversations } });
+    if (url === '/chat/models') return Promise.resolve({ data: { items: MODELS } });
+    if (url === '/chat/flagged') return Promise.resolve({ data: { items: [] } });
+    if (url === '/mcp/connectors') return Promise.resolve({ data: [] });
+    if (detail && url.startsWith('/chat/conversations/')) return Promise.resolve({ data: detail });
+    return Promise.resolve({ data: {} });
+  });
+  api.delete.mockResolvedValue({ data: {} });
+}
+
+// A fetch whose SSE body the test controls event by event, and which errors like a real
+// fetch when its AbortSignal fires.
+function fakeStream() {
+  const enc = new TextEncoder();
+  const calls = [];
+  const streams = [];
+  global.fetch = vi.fn((url, init) => {
+    let controller;
+    const body = new ReadableStream({ start(c) { controller = c; } });
+    init.signal?.addEventListener('abort', () => {
+      try { controller.error(new DOMException('Aborted', 'AbortError')); } catch { /* already closed */ }
+    });
+    calls.push({ url, init, body: JSON.parse(init.body) });
+    streams.push({
+      push: (obj) => controller.enqueue(enc.encode(`data: ${JSON.stringify(obj)}\n\n`)),
+      close: () => { try { controller.close(); } catch { /* already closed */ } },
+    });
+    return Promise.resolve({ ok: true, body });
+  });
+  return { calls, streams };
+}
+
+const send = async (text) => {
+  fireEvent.change(await screen.findByTestId(CHAT.input), { target: { value: text } });
+  fireEvent.click(screen.getByTestId(CHAT.sendBtn));
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mockApi();
+});
+
+describe('Stop', () => {
+  test('replaces Send while a reply is streaming; stopping aborts the request and keeps the partial answer', async () => {
+    const { calls, streams } = fakeStream();
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    await send('write a poem');
+    await waitFor(() => expect(streams).toHaveLength(1));
+
+    await act(async () => {
+      streams[0].push({ type: 'conversation', conversation_id: 'c1', user_message_id: 'u1' });
+      streams[0].push({ type: 'meta', provider: 'anthropic', model: 'claude-sonnet-5' });
+      streams[0].push({ type: 'delta', content: 'Roses are red' });
+    });
+
+    expect(await screen.findByText('Roses are red')).toBeInTheDocument(); // live text is on screen
+    const stop = await screen.findByRole('button', { name: /stop generating/i });
+    expect(screen.queryByTestId(CHAT.sendBtn)).not.toBeInTheDocument();
+
+    fireEvent.click(stop);
+    expect(calls[0].init.signal.aborted).toBe(true);
+
+    // The live text is swapped for the saved message, so wait for that (the "Stopped" label).
+    expect(await screen.findByText(/^stopped$/i)).toBeInTheDocument();
+    expect(screen.getByText('Roses are red')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /stop generating/i })).not.toBeInTheDocument();
+    expect(screen.getByTestId(CHAT.sendBtn)).toBeInTheDocument();
+  });
+
+  test('stopping before any text arrives leaves no empty reply behind', async () => {
+    const { streams } = fakeStream();
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    await send('hello');
+    await waitFor(() => expect(streams).toHaveLength(1));
+    fireEvent.click(await screen.findByRole('button', { name: /stop generating/i }));
+    await waitFor(() => expect(screen.getByTestId(CHAT.sendBtn)).toBeInTheDocument());
+    expect(screen.getAllByTestId(CHAT.message)).toHaveLength(1); // just the user's message
+  });
+});
+
+describe('streamed text', () => {
+  test('a "reset" event clears the live text (a plan that moves into the timeline)', async () => {
+    const { streams } = fakeStream();
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    await send('do things');
+    await waitFor(() => expect(streams).toHaveLength(1));
+    await act(async () => {
+      streams[0].push({ type: 'delta', content: '1. First I will look it up' });
+    });
+    expect(await screen.findByText(/First I will look it up/)).toBeInTheDocument();
+    await act(async () => {
+      streams[0].push({ type: 'reset' });
+    });
+    await waitFor(() => expect(screen.queryByText(/First I will look it up/)).not.toBeInTheDocument());
+  });
+
+  test('the picked model is sent with the message', async () => {
+    const { calls } = fakeStream();
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    await screen.findByDisplayValue(/Claude Sonnet 5/i);
+    await send('hi');
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body.model).toBe('claude-sonnet-5');
+  });
+});
+
+describe('Regenerate', () => {
+  const detail = {
+    messages: [
+      { id: 'u1', role: 'user', content: 'What is 2+2?', attachments: [] },
+      { id: 'a1', role: 'assistant', content: 'Four.', model: 'claude-sonnet-5' },
+    ],
+  };
+
+  test('re-asks the same question: drops the old reply on the server, then streams a new one', async () => {
+    mockApi({ conversations: [{ id: 'c1', title: 'Math', updated_at: new Date().toISOString() }], detail });
+    const { calls } = fakeStream();
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    fireEvent.click(await screen.findByText('Math'));
+    expect(await screen.findByText('Four.')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /regenerate/i }));
+    await waitFor(() => expect(api.delete).toHaveBeenCalledWith('/chat/conversations/c1/messages/u1'));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body.content).toBe('What is 2+2?');
+    expect(calls[0].body.conversation_id).toBe('c1');
+  });
+
+  test('only the latest reply offers Regenerate', async () => {
+    mockApi({
+      conversations: [{ id: 'c1', title: 'Math', updated_at: new Date().toISOString() }],
+      detail: {
+        messages: [
+          { id: 'u1', role: 'user', content: 'one', attachments: [] },
+          { id: 'a1', role: 'assistant', content: 'first reply' },
+          { id: 'u2', role: 'user', content: 'two', attachments: [] },
+          { id: 'a2', role: 'assistant', content: 'second reply' },
+        ],
+      },
+    });
+    fakeStream();
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    fireEvent.click(await screen.findByText('Math'));
+    await screen.findByText('second reply');
+    expect(screen.getAllByRole('button', { name: /regenerate/i })).toHaveLength(1);
+  });
+});
+
+describe('history sidebar', () => {
+  test('groups chats by recency under date headings', async () => {
+    const now = new Date();
+    const old = new Date(now.getFullYear() - 1, 0, 5).toISOString();
+    mockApi({
+      conversations: [
+        { id: 'c1', title: 'Fresh chat', updated_at: now.toISOString() },
+        { id: 'c2', title: 'Ancient chat', updated_at: old },
+        { id: 'c3', title: 'Starred chat', updated_at: old, pinned: true },
+      ],
+    });
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    await screen.findByText('Fresh chat');
+    const headings = screen.getAllByTestId('chat-group-label').map((n) => n.textContent);
+    expect(headings).toEqual(['Pinned', 'Today', 'Older']);
+  });
+});
+
+describe('empty state', () => {
+  test('starts clean, and starter prompts appear only after choosing a category', async () => {
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    const empty = await screen.findByTestId(CHAT.emptyState);
+    expect(within(empty).getByText(/how can i help you today/i)).toBeInTheDocument();
+    expect(within(empty).queryByText('Tweet')).not.toBeInTheDocument();
+
+    fireEvent.click(within(empty).getByRole('button', { name: /^Social$/ }));
+    expect(within(empty).getByText('Tweet')).toBeInTheDocument();
+
+    fireEvent.click(within(empty).getByRole('button', { name: /^Social$/ }));
+    expect(within(empty).queryByText('Tweet')).not.toBeInTheDocument();
+  });
+});
+
+describe('Questions with options', () => {
+  const Q = { questions: [{ question: 'Which channel?', options: ['#general', '#dev'], multi_select: false }] };
+
+  test('a question from the assistant shows as a card; Send answer posts the pick as the next message', async () => {
+    const { calls, streams } = fakeStream();
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    await send('post hello to slack');
+    await waitFor(() => expect(streams).toHaveLength(1));
+
+    await act(async () => {
+      streams[0].push({ type: 'conversation', conversation_id: 'c1', user_message_id: 'u1' });
+      streams[0].push({ type: 'question', id: 'q1', ...Q });
+      streams[0].push({ type: 'delta', content: 'Two channels match.' });
+      streams[0].push({ type: 'done', content: 'Two channels match.' });
+      streams[0].close();
+    });
+
+    expect(await screen.findByText('Which channel?')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /send answer/i })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('radio', { name: '#dev' }));
+    fireEvent.click(screen.getByRole('button', { name: /send answer/i }));
+
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1].body.content).toBe('Which channel?: #dev');
+    expect(calls[1].body.conversation_id).toBe('c1');
+    // The user's answer shows up as their message.
+    expect(await screen.findByText('Which channel?: #dev')).toBeInTheDocument();
+  });
+
+  test('once answered, the card is locked and shows the choice', async () => {
+    const { streams } = fakeStream();
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    await send('post hello');
+    await waitFor(() => expect(streams).toHaveLength(1));
+    await act(async () => {
+      streams[0].push({ type: 'conversation', conversation_id: 'c1', user_message_id: 'u1' });
+      streams[0].push({ type: 'question', id: 'q1', ...Q });
+      streams[0].push({ type: 'delta', content: 'Which one?' });
+      streams[0].close();
+    });
+    fireEvent.click(await screen.findByRole('radio', { name: '#general' }));
+    fireEvent.click(screen.getByRole('button', { name: /send answer/i }));
+    await waitFor(() => expect(streams).toHaveLength(2));
+
+    expect(screen.getByRole('radio', { name: '#general' })).toBeDisabled();
+    expect(screen.getByRole('radio', { name: '#general' })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.queryByRole('button', { name: /send answer/i })).not.toBeInTheDocument();
+  });
+
+  test('reopening a saved conversation re-renders the card, answered or not', async () => {
+    mockApi({
+      conversations: [{ id: 'c9', title: 'Slack post', updated_at: new Date().toISOString() }],
+      detail: {
+        conversation: { id: 'c9', title: 'Slack post' },
+        messages: [
+          { id: 'm1', role: 'user', content: 'post hello' },
+          { id: 'm2', role: 'assistant', content: 'Two channels match.', question: Q },
+          { id: 'm3', role: 'user', content: 'Which channel?: #dev' },
+          { id: 'm4', role: 'assistant', content: 'Posted.', question: { questions: [{ question: 'Pin it?', options: ['Yes', 'No'] }] } },
+        ],
+      },
+    });
+    fakeStream();
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    fireEvent.click(await screen.findByText('Slack post'));
+
+    const old = await screen.findByRole('radio', { name: '#dev' });
+    expect(old).toBeDisabled();                       // answered earlier
+    expect(old).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('radio', { name: 'Yes' })).toBeEnabled();   // the latest is still open
+  });
+});
