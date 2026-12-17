@@ -807,14 +807,14 @@ export default function Chat() {
                 rows={1}
                 className="min-h-[52px] max-h-[200px] resize-none border-0 focus-visible:ring-0 pr-24 pl-12 py-3.5"
               />
-              <input ref={fileInputRef} type="file" accept="image/*,application/pdf,.pdf,.txt,.md,.csv,.tsv,.json,.jsonl,.xml,.yaml,.yml,.toml,.ini,.log,.html,.css,.js,.jsx,.ts,.tsx,.py,.java,.c,.h,.cpp,.cs,.go,.rs,.rb,.php,.sh,.sql" multiple hidden onChange={handleFilePick} data-testid="chat-file-input" />
+              <input ref={fileInputRef} type="file" accept="image/*,application/pdf,.pdf,.docx,.pptx,.xlsx,.txt,.md,.csv,.tsv,.json,.jsonl,.xml,.yaml,.yml,.toml,.ini,.log,.html,.css,.js,.jsx,.ts,.tsx,.py,.java,.c,.h,.cpp,.cs,.go,.rs,.rb,.php,.sh,.sql" multiple hidden onChange={handleFilePick} data-testid="chat-file-input" />
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={uploading || streaming}
                 className="absolute left-2 bottom-2.5 h-8 w-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
                 data-testid="chat-attach-btn"
-                title="Attach an image, PDF or text file"
+                title="Attach an image or document (PDF, Word, PowerPoint, Excel, text)"
               >
                 {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Paperclip className="h-4 w-4" />}
               </button>

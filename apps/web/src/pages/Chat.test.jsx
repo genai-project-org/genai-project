@@ -380,6 +380,16 @@ describe('Document attachments', () => {
     ]);
   });
 
+  test('Word, PowerPoint and Excel files are offered in the picker and go to the document endpoint', async () => {
+    api.post.mockResolvedValue({ data: { ...DOC, filename: 'plan.docx', content_type: 'application/octet-stream' } });
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    const input = await screen.findByTestId('chat-file-input');
+    for (const ext of ['.docx', '.pptx', '.xlsx']) expect(input.accept).toContain(ext);
+    await pick(new File(['x'], 'plan.docx', { type: '' }));
+    await screen.findByText('plan.docx');
+    expect(api.post).toHaveBeenCalledWith('/uploads/document', expect.any(FormData), expect.anything());
+  });
+
   test('images still go to the image endpoint', async () => {
     api.post.mockResolvedValue({ data: { url: 'http://img/1.png', content_type: 'image/png', filename: 'a.png', key: 'k' } });
     renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });

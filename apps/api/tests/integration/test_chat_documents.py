@@ -114,3 +114,41 @@ def test_a_pdf_round_trips(client, auth_user):
     att = _attach(_upload(client, headers, "invoice.pdf", bytes(pdf.output()), "application/pdf"))
     _chat(client, headers, "What is the total?", [att])
     assert "4242" in FakeChat.calls[0]["messages"][0]["content"]
+
+
+def _office_zip(files):
+    import io, zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for n, d in files.items():
+            z.writestr(n, d)
+    return buf.getvalue()
+
+
+def test_a_word_file_round_trips_through_upload_and_chat(client, auth_user):
+    W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    docx = _office_zip({"word/document.xml": f'<w:document xmlns:w="{W}"><w:body><w:p><w:r><w:t>Renewal date is 9 June</w:t></w:r></w:p></w:body></w:document>'})
+    _, _, headers = auth_user
+    r = _upload(client, headers, "contract.docx", docx, "application/octet-stream")
+    assert r.status_code == 200, r.text
+    _chat(client, headers, "When does it renew?", [_attach(r)])
+    assert "Renewal date is 9 June" in FakeChat.calls[0]["messages"][0]["content"]
+
+
+def test_an_excel_file_round_trips(client, auth_user):
+    import io
+    from openpyxl import Workbook
+    wb = Workbook(); ws = wb.active; ws.title = "Stock"; ws.append(["Item", "Qty"]); ws.append(["Pens", 40])
+    out = io.BytesIO(); wb.save(out)
+    _, _, headers = auth_user
+    r = _upload(client, headers, "stock.xlsx", out.getvalue(), "application/octet-stream")
+    assert r.status_code == 200, r.text
+    _chat(client, headers, "How many pens?", [_attach(r)])
+    sent = FakeChat.calls[0]["messages"][0]["content"]
+    assert "Sheet: Stock" in sent and "Pens\t40" in sent
+
+
+def test_an_old_word_file_is_refused_with_advice(client, auth_user):
+    _, _, headers = auth_user
+    r = _upload(client, headers, "old.doc", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1 body", "application/msword")
+    assert r.status_code == 400 and "older Office" in r.json()["detail"]
