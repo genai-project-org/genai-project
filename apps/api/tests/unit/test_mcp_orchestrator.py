@@ -319,3 +319,35 @@ def test_normalize_questions(raw, expected):
 def test_long_text_is_clipped():
     out = orch.normalize_questions({"questions": [{"question": "q" * 500, "options": ["o" * 300, "b"]}]})
     assert len(out[0]["question"]) <= 200 and len(out[0]["options"][0]) <= 80
+
+
+async def test_custom_instructions_reach_the_model_on_the_connector_path(patched, monkeypatch):
+    from services import custom_instructions as ci
+    pool, chat = patched
+    await _connect("ci1", "linear")
+    seen = {}
+
+    class Recording(FakeChat):
+        async def create_with_tools(self, messages, tools, system=None):
+            seen["system"] = system
+            return await super().create_with_tools(messages, tools, system)
+
+    async def saved(uid):
+        return ci.instructions_block("Reply in Hindi.")
+    monkeypatch.setattr(orch, "LlmChat", Recording)
+    monkeypatch.setattr(orch, "instructions_block_for", saved)
+    chat.script = [SimpleNamespace(stop_reason="end_turn", content=[_text("ok")])]
+    [e async for e in orch.stream_prompt_with_tools("ci1", "c", "go", [])]
+    assert "Reply in Hindi." in seen["system"]
+
+
+async def test_connector_chat_still_works_if_instructions_cannot_be_read(patched, monkeypatch):
+    pool, chat = patched
+    await _connect("ci2", "linear")
+
+    async def boom(uid):
+        raise RuntimeError("db down")
+    monkeypatch.setattr(orch, "instructions_block_for", boom)
+    chat.script = [SimpleNamespace(stop_reason="end_turn", content=[_text("fine")])]
+    events = [e async for e in orch.stream_prompt_with_tools("ci2", "c", "go", [])]
+    assert events[-1]["type"] == "done" and events[-1]["content"] == "fine"

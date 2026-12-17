@@ -9,6 +9,7 @@ import AuthPage from '@/pages/AuthPage';
 import AuthCallback from '@/pages/AuthCallback';
 import ForgotPassword from '@/pages/ForgotPassword';
 import Privacy from '@/pages/Privacy';
+import SharedChat from '@/pages/SharedChat';
 import ResetPassword from '@/pages/ResetPassword';
 import MobileOAuthBridge from '@/pages/MobileOAuthBridge';
 import AppLayout from '@/components/AppLayout';
@@ -58,6 +59,7 @@ function App() {
             <Route path="/reset-password" element={<ResetPassword />} />
             <Route path="/mobile-oauth" element={<MobileOAuthBridge />} />
             <Route path="/privacy" element={<Privacy />} />
+            <Route path="/s/:token" element={<SharedChat />} />
             <Route path="/payment-success" element={<PaymentSuccess />} />
             <Route path="/connectors/oauth-callback" element={<ConnectorOAuthCallback />} />
 

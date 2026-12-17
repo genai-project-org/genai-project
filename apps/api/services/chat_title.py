@@ -52,8 +52,9 @@ async def maybe_retitle(conversation_id: str, user_text: str, assistant_text: st
         title = clean_title(await chat.send_message(UserMessage(text=prompt)))
         if not title:
             return None
-        await conversations_col.update_one({"_id": oid}, {"$set": {"title": title, "updated_at": now_iso()}})
-        return title
+        # Only if the title is still what we read: a rename that lands meanwhile wins.
+        done = await conversations_col.update_one({"_id": oid, "title": current}, {"$set": {"title": title, "updated_at": now_iso()}})
+        return title if done.modified_count else None
     except Exception:
         logger.warning("Could not generate a title for conversation %s", conversation_id, exc_info=True)
         return None

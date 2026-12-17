@@ -44,6 +44,7 @@ const EXEMPT_PATHS = [
   '/payment-success',          // Razorpay checkout opened from the app
   '/privacy',                  // linked from the store listings
   '/reset-password',           // opened from a reset email
+  '/s',                       // a shared chat link someone sent you
 ];
 
 export function isExemptPath(pathname = '') {

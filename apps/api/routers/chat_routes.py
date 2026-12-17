@@ -1,6 +1,7 @@
 """Chat/AI Workspace routes with streaming."""
 import os
 import asyncio
+import secrets
 import json
 import logging
 from typing import Optional
@@ -8,9 +9,9 @@ from fastapi import APIRouter, HTTPException, Depends, Request, status
 from fastapi.responses import StreamingResponse
 from bson import ObjectId
 from auth import get_current_user
-from db import conversations_col, messages_col, ai_requests_col, chat_documents_col, now_iso
+from db import conversations_col, messages_col, ai_requests_col, chat_documents_col, users_col, now_iso
 from models import (
-    SendMessageRequest, RenameConversationRequest, MessageFeedbackRequest, Conversation, Message, User
+    SendMessageRequest, RenameConversationRequest, MessageFeedbackRequest, CustomInstructionsRequest, Conversation, Message, User
 )
 from services.credit_service import has_credits, deduct_credits
 from services.documents import build_document_block
@@ -22,6 +23,7 @@ from services.ai_service import (
 from services.mcp.orchestrator_service import stream_prompt_with_tools, user_has_enabled_connectors
 from services.workspace_status import ensure_workspace_open
 from services.chat_title import maybe_retitle
+from services import custom_instructions as ci
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -150,6 +152,47 @@ async def rename_conversation(conv_id: str, req: RenameConversationRequest, user
     return {"ok": True}
 
 
+async def _own_conversation(conv_id: str, user: User) -> dict:
+    try:
+        doc = await conversations_col.find_one({"_id": ObjectId(conv_id), "user_id": user.id})
+    except Exception:
+        doc = None
+    if not doc:
+        raise HTTPException(404, "Conversation not found")
+    return doc
+
+
+def _share_state(doc: dict) -> dict:
+    token = doc.get("share_token")
+    if not token or not doc.get("shared_at"):
+        return {"shared": False}
+    return {"shared": True, "token": token, "path": f"/s/{token}", "shared_at": doc["shared_at"]}
+
+
+@router.get("/conversations/{conv_id}/share")
+async def get_share(conv_id: str, user: User = Depends(get_current_user)):
+    return _share_state(await _own_conversation(conv_id, user))
+
+
+@router.post("/conversations/{conv_id}/share")
+async def make_or_update_share(conv_id: str, user: User = Depends(get_current_user)):
+    """Create a read-only public link, or (if one exists) move its snapshot up to now. The address stays."""
+    doc = await _own_conversation(conv_id, user)
+    if not await messages_col.find_one({"conversation_id": conv_id, "role": {"$in": ["user", "assistant"]}}):
+        raise HTTPException(400, "There's nothing to share yet — send a message first")
+    token = doc.get("share_token") or secrets.token_urlsafe(16)
+    shared_at = now_iso()
+    await conversations_col.update_one({"_id": doc["_id"]}, {"$set": {"share_token": token, "shared_at": shared_at}})
+    return _share_state({"share_token": token, "shared_at": shared_at})
+
+
+@router.delete("/conversations/{conv_id}/share")
+async def stop_sharing(conv_id: str, user: User = Depends(get_current_user)):
+    doc = await _own_conversation(conv_id, user)
+    await conversations_col.update_one({"_id": doc["_id"]}, {"$unset": {"share_token": "", "shared_at": ""}})
+    return {"shared": False}
+
+
 @router.post("/conversations/{conv_id}/pin")
 async def toggle_pin(conv_id: str, user: User = Depends(get_current_user)):
     doc = await conversations_col.find_one({"_id": ObjectId(conv_id), "user_id": user.id})
@@ -165,6 +208,18 @@ async def delete_conversation(conv_id: str, user: User = Depends(get_current_use
     await conversations_col.delete_one({"_id": ObjectId(conv_id), "user_id": user.id})
     await messages_col.delete_many({"conversation_id": conv_id})
     return {"ok": True}
+
+
+@router.get("/instructions")
+async def get_custom_instructions(user: User = Depends(get_current_user)):
+    return {"text": await ci.get_text(user.id), "max_chars": ci.MAX_CHARS}
+
+
+@router.put("/instructions")
+async def set_custom_instructions(req: CustomInstructionsRequest, user: User = Depends(get_current_user)):
+    text = ci.clean(req.text)
+    await users_col.update_one({"_id": ObjectId(user.id)}, {"$set": {"custom_instructions": text, "updated_at": now_iso()}})
+    return {"text": text, "max_chars": ci.MAX_CHARS}
 
 
 @router.post("/messages/{message_id}/flag")

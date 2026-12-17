@@ -8,7 +8,7 @@ import { CHAT } from '@/constants/testIds';
 
 vi.mock('@/lib/api', () => ({
   API_BASE: 'http://api.test/api',
-  default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() },
+  default: { get: vi.fn(), post: vi.fn(), delete: vi.fn(), patch: vi.fn() },
 }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 
@@ -183,6 +183,97 @@ describe('history sidebar', () => {
     await screen.findByText('Fresh chat');
     const headings = screen.getAllByTestId('chat-group-label').map((n) => n.textContent);
     expect(headings).toEqual(['Pinned', 'Today', 'Older']);
+  });
+});
+
+describe('renaming chats', () => {
+  const chat = (over = {}) => ({ id: 'c1', title: 'Math homework', updated_at: new Date().toISOString(), ...over });
+  const open = async () => {
+    mockApi({ conversations: [chat()] });
+    api.patch.mockResolvedValue({ data: { ok: true } });
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Rename chat' }));
+    return screen.findByTestId('chat-rename-input');
+  };
+
+  test('the pencil turns the title into a box that starts with the current name', async () => {
+    const box = await open();
+    expect(box).toHaveValue('Math homework');
+    expect(box).toHaveFocus();
+  });
+
+  test('Enter saves the new name through the API and shows it in the list', async () => {
+    const box = await open();
+    fireEvent.change(box, { target: { value: '  Algebra notes  ' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/chat/conversations/c1', { title: 'Algebra notes' }));
+    expect(await screen.findByText('Algebra notes')).toBeInTheDocument();
+    expect(screen.queryByTestId('chat-rename-input')).not.toBeInTheDocument();
+  });
+
+  test('Escape cancels without calling the API', async () => {
+    const box = await open();
+    fireEvent.change(box, { target: { value: 'Something else' } });
+    fireEvent.keyDown(box, { key: 'Escape' });
+    expect(api.patch).not.toHaveBeenCalled();
+    expect(await screen.findByText('Math homework')).toBeInTheDocument();
+  });
+
+  test.each([['blank', '   '], ['unchanged', 'Math homework']])('a %s name is not sent', async (_label, value) => {
+    const box = await open();
+    fireEvent.change(box, { target: { value } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(api.patch).not.toHaveBeenCalled();
+    expect(await screen.findByText('Math homework')).toBeInTheDocument();
+  });
+
+  test('clicking away saves, like Enter', async () => {
+    const box = await open();
+    fireEvent.change(box, { target: { value: 'Geometry' } });
+    fireEvent.blur(box);
+    await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/chat/conversations/c1', { title: 'Geometry' }));
+  });
+
+  test('if saving fails the old name comes back and you are told why', async () => {
+    const { toast } = await import('sonner');
+    const box = await open();
+    api.patch.mockRejectedValue({ response: { data: { detail: 'Not found' } } });
+    fireEvent.change(box, { target: { value: 'Geometry' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Not found'));
+    expect(await screen.findByText('Math homework')).toBeInTheDocument();
+  });
+
+  test('double-clicking the title also starts renaming', async () => {
+    mockApi({ conversations: [chat()] });
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    fireEvent.doubleClick(await screen.findByText('Math homework'));
+    expect(await screen.findByTestId('chat-rename-input')).toBeInTheDocument();
+  });
+});
+
+describe('sharing from the chat page', () => {
+  const detail = {
+    messages: [
+      { id: 'u1', role: 'user', content: 'What is 2+2?', attachments: [] },
+      { id: 'a1', role: 'assistant', content: 'Four.', model: 'claude-sonnet-5' },
+    ],
+  };
+
+  test('a brand-new chat has nothing to share, so there is no Share button', async () => {
+    mockApi();
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    await screen.findByTestId(CHAT.input);
+    expect(screen.queryByRole('button', { name: /^share$/i })).not.toBeInTheDocument();
+  });
+
+  test('an open chat with messages shows Share, which asks about that chat', async () => {
+    mockApi({ conversations: [{ id: 'c1', title: 'Math', updated_at: new Date().toISOString() }], detail });
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    fireEvent.click(await screen.findByText('Math'));
+    await screen.findByText('Four.');
+    fireEvent.click(screen.getByRole('button', { name: /^share$/i }));
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith('/chat/conversations/c1/share'));
   });
 });
 

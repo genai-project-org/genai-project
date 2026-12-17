@@ -24,6 +24,8 @@ import WorkspaceTimeline from '@/components/WorkspaceTimeline';
 import QuestionCard from '@/components/chat/QuestionCard';
 import CodeBlock from '@/components/chat/CodeBlock';
 import AttachmentPreview from '@/components/chat/AttachmentPreview';
+import CustomInstructionsDialog from '@/components/chat/CustomInstructionsDialog';
+import ShareChatDialog from '@/components/chat/ShareChatDialog';
 import { groupConversations } from '@/lib/chatGroups';
 import {
   MentionChips, MentionPopup, activeMention, connectorHandle, extractMentions, filterConnectors,
@@ -163,6 +165,8 @@ const TEMPLATE_CATEGORIES = [
 
 export default function Chat() {
   const [conversations, setConversations] = useState([]);
+  const [renamingId, setRenamingId] = useState(null);
+  const [renameDraft, setRenameDraft] = useState('');
   const [activeId, setActiveId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [flagged, setFlagged] = useState([]);
@@ -505,6 +509,22 @@ export default function Chat() {
     loadFlagged();   // its messages are gone, so any flags on them are too
   };
 
+  const startRename = (c) => { setRenamingId(c.id); setRenameDraft(c.title); };
+  const cancelRename = () => setRenamingId(null);
+  const commitRename = async (c) => {
+    if (renamingId !== c.id) return;   // Escape or a second blur already handled it
+    const title = renameDraft.trim();
+    setRenamingId(null);
+    if (!title || title === c.title) return;
+    setConversations((list) => list.map((x) => (x.id === c.id ? { ...x, title } : x)));
+    try {
+      await api.patch(`/chat/conversations/${c.id}`, { title });
+    } catch (err) {
+      setConversations((list) => list.map((x) => (x.id === c.id ? { ...x, title: c.title } : x)));
+      toast.error(err.response?.data?.detail || "Couldn't rename that chat");
+    }
+  };
+
   const togglePin = async (id) => {
     await api.post(`/chat/conversations/${id}/pin`);
     loadConversations();
@@ -634,6 +654,10 @@ export default function Chat() {
           )}
         </div>
 
+        <div className="border-b border-border p-2" data-testid="chat-custom-instructions">
+          <CustomInstructionsDialog />
+        </div>
+
         <div className="flex-1 overflow-y-auto p-2">
           {filtered.length === 0 && <div className="text-xs text-muted-foreground text-center py-8">No conversations yet</div>}
           {groupConversations(filtered).map((group) => (
@@ -650,8 +674,29 @@ export default function Chat() {
                   onClick={() => openConv(c.id)}
                 >
                   <MessageSquare className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
-                  <span className="truncate flex-1">{c.title}</span>
+                  {renamingId === c.id ? (
+                    <input
+                      data-testid="chat-rename-input"
+                      autoFocus
+                      value={renameDraft}
+                      maxLength={120}
+                      aria-label="Chat name"
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      onClick={(e) => e.stopPropagation()}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') { e.preventDefault(); commitRename(c); }
+                        else if (e.key === 'Escape') { e.preventDefault(); cancelRename(); }
+                      }}
+                      onBlur={() => commitRename(c)}
+                      className="min-w-0 flex-1 rounded border border-border bg-background px-1 py-0.5 text-sm outline-none focus:border-primary"
+                    />
+                  ) : (
+                    <span className="truncate flex-1" onDoubleClick={(e) => { e.stopPropagation(); startRename(c); }}>{c.title}</span>
+                  )}
                   {c.pinned && <Pin className="h-3 w-3 text-primary" />}
+                  <button aria-label="Rename chat" title="Rename" onClick={(e) => { e.stopPropagation(); startRename(c); }} className="opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-foreground text-muted-foreground p-0.5">
+                    <Pencil className="h-3 w-3" />
+                  </button>
                   <button onClick={(e) => { e.stopPropagation(); togglePin(c.id); }} className="opacity-0 group-hover:opacity-100 hover:text-foreground text-muted-foreground p-0.5">
                     {c.pinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
                   </button>
@@ -667,6 +712,11 @@ export default function Chat() {
 
       {/* Chat area */}
       <div className="flex-1 flex flex-col min-w-0">
+        {activeId && messages.length > 0 && (
+          <div className="flex justify-end border-b border-border px-3 py-1" data-testid="chat-topbar">
+            <ShareChatDialog conversationId={activeId} />
+          </div>
+        )}
         <div ref={scrollRef} onScroll={onScrollChat} className="relative flex-1 overflow-y-auto">
           {messages.length === 0 && !streaming && (
             <div data-testid={CHAT.emptyState} className="h-full flex flex-col items-center justify-center px-4 text-center">

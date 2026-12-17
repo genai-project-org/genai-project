@@ -66,6 +66,7 @@ def resolve_tool_model(model_id: Optional[str]) -> Tuple[str, Optional[str]]:
     )
 
 
+from services.custom_instructions import instructions_block_for
 from services.ask_user import (  # noqa: F401  (re-exported: the Workspace tests import them from here)
     ASK_USER_DEFAULT_LEAD_IN, ASK_USER_TOOL, ASK_USER_TOOL_NAME, MAX_OPTIONS, MAX_QUESTIONS,
     MIN_OPTIONS, normalize_questions, with_ask_user,
@@ -334,6 +335,11 @@ async def _orchestrate(
 
         tools = with_ask_user(tools)
         system_prompt = _build_system_prompt(connector_ids, connected_names, mentioned)
+        try:
+            if block := await instructions_block_for(user_id):
+                system_prompt += "\n\n" + block
+        except Exception:
+            logger.warning("Failed to load custom instructions", exc_info=True)
         chat = LlmChat(system_message=system_prompt).with_model("anthropic", model, max_tokens=max_tokens)
         messages: List[dict] = [{"role": h["role"], "content": h["content"]} for h in history]
         messages.append({"role": "user", "content": prompt})

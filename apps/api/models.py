@@ -1,7 +1,7 @@
 """Pydantic models for IEMA.ai."""
 from datetime import datetime
 from typing import List, Optional, Literal, Dict, Any
-from pydantic import BaseModel, EmailStr, Field, ConfigDict
+from pydantic import BaseModel, EmailStr, Field, ConfigDict, field_validator
 from db import BaseDocument, now_utc
 
 
@@ -147,6 +147,10 @@ class MessageFeedbackRequest(BaseModel):
     value: Optional[Literal["up", "down"]]   # required, but null clears the rating
 
 
+class CustomInstructionsRequest(BaseModel):
+    text: str = Field(max_length=1500)   # empty clears them (kept in step with custom_instructions.MAX_CHARS)
+
+
 class SendMessageRequest(BaseModel):
     content: str = Field(min_length=1, max_length=32000)
     conversation_id: Optional[str] = None
@@ -157,6 +161,14 @@ class SendMessageRequest(BaseModel):
 
 class RenameConversationRequest(BaseModel):
     title: str = Field(min_length=1, max_length=120)
+
+    @field_validator("title")
+    @classmethod
+    def _trim_and_require_text(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("Title can't be blank")
+        return v
 
 
 # ================= EMAIL VERIFY / RESET =================

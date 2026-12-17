@@ -6,6 +6,7 @@ from typing import AsyncGenerator, List, Dict, Optional
 import httpx
 from services.llm_client import LlmChat, UserMessage, TextDelta, StreamDone, ImageContent
 from services.capability_manifest import with_capability
+from services.custom_instructions import instructions_block_for
 from services.ask_user import (
     ASK_USER_DEFAULT_LEAD_IN, ASK_USER_TOOL, ASK_USER_TOOL_NAME, CLARIFY_RULE, normalize_questions,
 )
@@ -205,6 +206,11 @@ async def _build_chat(session_id: str, provider: str, model: str, user_id: Optio
     if can_ask:
         system += CLARIFY_RULE
     if user_id:
+        try:
+            if block := await instructions_block_for(user_id):
+                system += "\n\n" + block
+        except Exception:
+            logger.warning("Failed to load custom instructions", exc_info=True)
         try:
             system += "\n\n" + await _connector_hint_block(user_id)
         except Exception:

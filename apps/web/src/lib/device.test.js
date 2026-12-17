@@ -93,3 +93,13 @@ describe('isExemptPath', () => {
     expect(isExemptPath('/auth/callback/google')).toBe(true);
   });
 });
+
+describe('shared chat links on phones', () => {
+  test('/s/<token> is reachable from a phone, so shared chats open there', () => {
+    expect(isExemptPath('/s/abcdefghijklmnop')).toBe(true);
+    expect(isExemptPath('/s/abcdefghijklmnop/')).toBe(true);
+    expect(isExemptPath('/s')).toBe(true);
+    expect(isExemptPath('/chat')).toBe(false);
+    expect(isExemptPath('/settings')).toBe(false);
+  });
+});
