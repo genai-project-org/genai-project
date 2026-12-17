@@ -53,6 +53,11 @@ export default function AttachmentPreview({ attachment: att, onRemove }) {
           </button>
         </>
       )}
+      {isDoc && att.ocr_pictures > 0 && (
+        <div className="mt-1 text-muted-foreground">
+          {att.ocr_pictures === 1 ? 'Text read from 1 scanned page or picture.' : `Text read from ${att.ocr_pictures} scanned pages or pictures.`}
+        </div>
+      )}
       {isDoc && att.truncated && (
         <div className="mt-1 text-amber-500">Long file: only the first part will be used.</div>
       )}

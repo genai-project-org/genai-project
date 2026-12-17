@@ -340,8 +340,10 @@ export default function Chat() {
     const resending = typeof overrideText === 'string';
     const text = (resending ? overrideText : input).trim();
     // The preview fields only exist for the card above the box; the server needs just the reference.
-    const sentAttachments = resending ? (overrideAttachments || []) : attachments.map(({ chars, truncated, preview, ...ref }) => ref);
+    const sentAttachments = resending ? (overrideAttachments || []) : attachments.map(({ chars, truncated, preview, ocr_pictures, ...ref }) => ref);
     if ((!text && sentAttachments.length === 0) || streaming) return;
+    // A file still on its way up would be left out of the message (and appear afterwards), so wait for it.
+    if (!resending && uploading) { toast.error('Please wait for your file to finish uploading, then send.'); return; }
     if (!text) { toast.error('Please add a message with your file'); return; }
 
     if (!resending) { setInput(''); setAttachments([]); }
@@ -530,7 +532,7 @@ export default function Chat() {
           const { data } = await api.post('/uploads/document', form, { headers });
           uploaded.push({
             kind: 'document', doc_id: data.doc_id, filename: data.filename, content_type: data.content_type,
-            chars: data.chars, truncated: data.truncated, preview: data.preview, // for the preview card only; not sent
+            chars: data.chars, truncated: data.truncated, preview: data.preview, ocr_pictures: data.ocr_pictures, // for the preview card only; not sent
           });
         }
       }
@@ -829,7 +831,7 @@ export default function Chat() {
                 <Button
                   data-testid={CHAT.sendBtn}
                   onClick={() => handleSend()}
-                  disabled={!input.trim() && attachments.length === 0}
+                  disabled={uploading || (!input.trim() && attachments.length === 0)}
                   aria-label="Send message"
                   size="icon"
                   className="absolute right-2 bottom-2 h-8 w-8 rounded-lg"

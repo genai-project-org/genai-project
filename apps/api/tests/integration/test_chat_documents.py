@@ -160,3 +160,41 @@ def test_an_old_word_file_is_refused_with_advice(client, auth_user):
     _, _, headers = auth_user
     r = _upload(client, headers, "old.doc", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1 body", "application/msword")
     assert r.status_code == 400 and "older Office" in r.json()["detail"]
+
+
+def _scanned_pdf():
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (400, 300), "white").save(buf, "PDF")
+    return buf.getvalue()
+
+
+def test_a_scanned_pdf_is_read_with_ocr_and_the_model_sees_its_text(client, auth_user, monkeypatch):
+    from services import ocr
+
+    async def fake(images):
+        return ["Receipt total: 9917 rupees" for _ in images]
+    monkeypatch.setattr(ocr, "transcribe", fake)
+    _, _, headers = auth_user
+    r = _upload(client, headers, "receipt.pdf", _scanned_pdf(), "application/pdf")
+    assert r.status_code == 200, r.text
+    assert r.json()["ocr_pictures"] == 1 and "9917" in r.json()["preview"]
+    _chat(client, headers, "What is the total?", [_attach(r)])
+    assert "9917" in FakeChat.calls[0]["messages"][0]["content"]
+
+
+def test_a_scanned_pdf_when_ocr_is_down_gets_a_retry_message(client, auth_user, monkeypatch):
+    from services import ocr
+
+    async def down(images):
+        return [None for _ in images]
+    monkeypatch.setattr(ocr, "transcribe", down)
+    _, _, headers = auth_user
+    r = _upload(client, headers, "receipt.pdf", _scanned_pdf(), "application/pdf")
+    assert r.status_code == 400 and "try again" in r.json()["detail"]
+
+
+def test_uploads_without_pictures_report_zero_ocr_pictures(client, auth_user):
+    _, _, headers = auth_user
+    assert _upload(client, headers).json()["ocr_pictures"] == 0

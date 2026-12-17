@@ -9,9 +9,11 @@ import logging
 import re
 import zipfile
 from xml.etree import ElementTree as ET
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from pypdf import PdfReader
+
+from services import ocr
 
 logger = logging.getLogger(__name__)
 
@@ -50,26 +52,57 @@ def _extension(filename: str) -> str:
     return filename.rsplit(".", 1)[-1].lower() if "." in (filename or "") else ""
 
 
-def _pdf_text(data: bytes) -> str:
+MIN_PAGE_TEXT = 10   # a page with less text than this is treated as a scan if it holds a picture
+_IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"}   # not emf/wmf/svg
+
+
+def _page_picture(page) -> Optional[bytes]:
+    """The page's largest usable picture, prepared for OCR (a scanner puts the whole page in one)."""
+    try:
+        images = list(page.images)
+    except Exception as e:
+        logger.info("Page pictures could not be read: %r", e)
+        return None
+    for image in sorted(images, key=lambda i: len(i.data), reverse=True):
+        prepared = ocr.prepare_image(image.data)
+        if prepared:
+            return prepared
+    return None
+
+
+def _pdf_pages(data: bytes) -> Tuple[List[Tuple[str, Optional[bytes]]], bool]:
+    """Per page: (its text, a prepared picture if the page looks scanned). Also says whether more
+    scanned pages were left unread because of the per-document OCR limit."""
     try:
         reader = PdfReader(io.BytesIO(data))
         if reader.is_encrypted and not reader.decrypt(""):
             raise DocumentError("That PDF is password-protected, so I can't read it.")
-        parts: List[str] = []
-        size = 0
+        pages: List[Tuple[str, Optional[bytes]]] = []
+        size, scans, more = 0, 0, False
         for page in reader.pages:
-            page_text = (page.extract_text() or "").strip()
-            if page_text:
-                parts.append(page_text)
-                size += len(page_text)
-            if size >= MAX_DOC_CHARS:
+            text = (page.extract_text() or "").strip()
+            picture = None
+            if len(text) < MIN_PAGE_TEXT:
+                if scans >= ocr.MAX_OCR_IMAGES:
+                    more = more or _page_picture(page) is not None
+                else:
+                    picture = _page_picture(page)
+                    scans += picture is not None
+            pages.append((text, picture))
+            size += len(text)
+            if size >= MAX_DOC_CHARS or (more and scans >= ocr.MAX_OCR_IMAGES):
                 break
+        return pages, more
     except DocumentError:
         raise
     except Exception as e:  # pypdf raises many types for damaged files
         logger.info("PDF could not be read: %r", e)
         raise DocumentError("Couldn't read that PDF — it may be damaged.")
-    text = "\n\n".join(parts)
+
+
+def _pdf_text(data: bytes) -> str:
+    pages, _ = _pdf_pages(data)
+    text = "\n\n".join(t for t, _ in pages if t)
     if not text.strip():
         raise DocumentError("That PDF has no readable text (it may be a scan or just images).")
     return text
@@ -213,6 +246,31 @@ def _xlsx_text(data: bytes) -> str:
     return "\n".join(lines)
 
 
+_MEDIA_FOLDER = {"docx": "word/media/", "pptx": "ppt/media/", "xlsx": "xl/media/"}
+MAX_PICTURE_BYTES = 8 * 1024 * 1024
+
+
+def _office_pictures(data: bytes, kind: str) -> Tuple[List[bytes], bool]:
+    """Prepared pictures stored inside an Office file (usable ones only, in file order), and whether
+    more were left unread because of the per-document OCR limit."""
+    z = _open_office_zip(data, kind)
+    names = sorted(n for n in z.namelist()
+                   if n.startswith(_MEDIA_FOLDER[kind]) and _extension(n) in _IMAGE_EXTENSIONS)
+    found: List[bytes] = []
+    more = False
+    for name in names:
+        if z.getinfo(name).file_size > MAX_PICTURE_BYTES:
+            continue
+        prepared = ocr.prepare_image(z.read(name))
+        if not prepared:
+            continue
+        if len(found) >= ocr.MAX_OCR_IMAGES:
+            more = True
+            break
+        found.append(prepared)
+    return found, more
+
+
 def _plain_text(data: bytes) -> str:
     if b"\x00" in data[:4096]:
         raise DocumentError("That looks like a binary file, not text.")
@@ -222,11 +280,24 @@ def _plain_text(data: bytes) -> str:
         return data.decode("cp1252", errors="replace")
 
 
+def _office_kind(ext: str, ctype: str) -> Optional[str]:
+    return next((k for k, t in _OFFICE_TYPES.items() if ext == k or (not ext and ctype == t) or ctype == t), None)
+
+
+def _finish(text: str) -> Tuple[str, bool]:
+    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        raise DocumentError("That file is empty.")
+    if len(text) > MAX_DOC_CHARS:
+        return text[:MAX_DOC_CHARS], True
+    return text, False
+
+
 def extract_text(filename: str, content_type: str, data: bytes) -> Tuple[str, bool]:
     """Returns (text, truncated). Raises DocumentError for anything we can't or won't read."""
     ext = _extension(filename)
     ctype = (content_type or "").lower().split(";")[0].strip()
-    office = next((k for k, t in _OFFICE_TYPES.items() if ext == k or (not ext and ctype == t) or ctype == t), None)
+    office = _office_kind(ext, ctype)
     if ext in _LEGACY_OFFICE_EXTENSIONS or (data[:8] == _OLE_MAGIC and not office):
         raise DocumentError("That's an older Office format (.doc, .xls, .ppt). Save it as .docx, .xlsx or .pptx and attach it again.")
     if ext == "pdf" or ctype == "application/pdf":
@@ -239,12 +310,57 @@ def extract_text(filename: str, content_type: str, data: bytes) -> Tuple[str, bo
         text = _plain_text(data)
     else:
         raise DocumentError("Unsupported file type. Attach a PDF, a Word, PowerPoint or Excel file, or a text/code file (txt, md, csv, json, py, ...).")
-    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
-    if not text:
-        raise DocumentError("That file is empty.")
-    if len(text) > MAX_DOC_CHARS:
-        return text[:MAX_DOC_CHARS], True
-    return text, False
+    return _finish(text)
+
+
+_RETRY = "Couldn't read the pictures in that file right now — try again in a moment."
+
+
+async def read_document(filename: str, content_type: str, data: bytes) -> Tuple[str, bool, int]:
+    """Like extract_text, but also reads text out of pictures (scanned PDF pages, pictures inside
+    Word / PowerPoint / Excel files). Returns (text, truncated, pictures_read)."""
+    ext = _extension(filename)
+    ctype = (content_type or "").lower().split(";")[0].strip()
+    office = _office_kind(ext, ctype)
+    legacy = ext in _LEGACY_OFFICE_EXTENSIONS or (data[:8] == _OLE_MAGIC and not office)
+    is_pdf = ext == "pdf" or ctype == "application/pdf"
+    if legacy or not (is_pdf or office):
+        text, truncated = extract_text(filename, content_type, data)
+        return text, truncated, 0
+
+    if is_pdf:
+        pages, more = _pdf_pages(data)
+        scanned = [i for i, (_, pic) in enumerate(pages) if pic]
+        results = await ocr.transcribe([pages[i][1] for i in scanned]) if scanned else []
+        read = dict(zip(scanned, results))
+        parts = []
+        for i, (page_text, _) in enumerate(pages):
+            if i in read:
+                if read[i]:
+                    parts.append(read[i])
+            elif page_text:
+                parts.append(page_text)
+        failed = bool(scanned) and all(r is None for r in results)
+        text = "\n\n".join(parts)
+        if more:
+            text += f"\n\n[Only the first {ocr.MAX_OCR_IMAGES} scanned pages were read; the rest were not read.]"
+        if not text.strip():
+            raise DocumentError(_RETRY if failed else "That PDF has no readable text (it may be a scan or just images).")
+        return (*_finish(text), sum(r is not None for r in results))
+
+    text = {"docx": _docx_text, "pptx": _pptx_text, "xlsx": _xlsx_text}[office](data)
+    pictures, more = _office_pictures(data, office)
+    results = await ocr.transcribe(pictures) if pictures else []
+    found = [r for r in results if r]
+    if found:
+        text = (text + "\n\n" if text.strip() else "") + "Text found in pictures:\n" + "\n\n".join(found)
+        if more:
+            text += f"\n\n[Only the first {ocr.MAX_OCR_IMAGES} pictures were read; the rest were not read.]"
+    if not text.strip():
+        raise DocumentError(
+            _RETRY if pictures and all(r is None for r in results) else f"That {_OFFICE_LABEL[office]} file has no readable text."
+        )
+    return (*_finish(text), sum(r is not None for r in results))
 
 
 def _safe_name(filename: str) -> str:

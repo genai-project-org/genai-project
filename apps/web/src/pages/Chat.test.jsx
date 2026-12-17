@@ -398,6 +398,36 @@ describe('Document attachments', () => {
     expect(api.post).toHaveBeenCalledWith('/uploads/image', expect.any(FormData), expect.anything());
   });
 
+  test('a scanned file says its text was read from pictures, and that detail is not sent with the message', async () => {
+    api.post.mockResolvedValue({ data: { ...DOC, filename: 'scan.pdf', content_type: 'application/pdf', ocr_pictures: 2 } });
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    await pick(new File(['x'], 'scan.pdf', { type: 'application/pdf' }));
+    await screen.findByText(/read from 2 scanned pages or pictures/i);
+    fireEvent.change(await screen.findByTestId(CHAT.input), { target: { value: 'Summarise it' } });
+    fireEvent.click(screen.getByTestId(CHAT.sendBtn));
+    await waitFor(() => expect(global.fetch).toHaveBeenCalled());
+    const body = JSON.parse(global.fetch.mock.calls[0][1].body);
+    expect(body.attachments[0]).toEqual({ kind: 'document', doc_id: 'd1', filename: 'scan.pdf', content_type: 'application/pdf' });
+  });
+
+  test('a message is not sent while a file is still uploading, so the file is never left behind', async () => {
+    const { toast } = await import('sonner');
+    let finish;
+    api.post.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
+    await pick(new File(['x'], 'a.png', { type: 'image/png' }));
+    fireEvent.change(await screen.findByTestId(CHAT.input), { target: { value: 'Read this image' } });
+    expect(screen.getByTestId(CHAT.sendBtn)).toBeDisabled();
+    fireEvent.keyDown(screen.getByTestId(CHAT.input), { key: 'Enter' });
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/finish uploading/i)));
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(screen.getByTestId(CHAT.input)).toHaveValue('Read this image');   // what you typed is kept
+
+    finish({ data: { url: 'http://img/1.png', content_type: 'image/png', filename: 'a.png', key: 'k' } });
+    await screen.findByText('a.png');
+    await waitFor(() => expect(screen.getByTestId(CHAT.sendBtn)).toBeEnabled());
+  });
+
   test('the server explains why a file was refused, and nothing is attached', async () => {
     const { toast } = await import('sonner');
     api.post.mockRejectedValue({ response: { data: { detail: 'Unsupported file type.' } } });
