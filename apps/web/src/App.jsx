@@ -9,11 +9,13 @@ import AuthPage from '@/pages/AuthPage';
 import AuthCallback from '@/pages/AuthCallback';
 import ForgotPassword from '@/pages/ForgotPassword';
 import Privacy from '@/pages/Privacy';
+import SharedChat from '@/pages/SharedChat';
 import ResetPassword from '@/pages/ResetPassword';
 import MobileOAuthBridge from '@/pages/MobileOAuthBridge';
 import AppLayout from '@/components/AppLayout';
 import ChromelessGuard from '@/components/ChromelessGuard';
 import MsalRedirectHandler from '@/components/MsalRedirectHandler';
+import MobileGate from '@/components/MobileGate';
 import Chat from '@/pages/Chat';
 import Usage from '@/pages/Usage';
 import Wallet from '@/pages/Wallet';
@@ -47,6 +49,7 @@ function App() {
         <BrowserRouter>
           <Toaster position="top-right" richColors />
           {/* Microsoft OAuth removed */}
+          <MobileGate>
           <Routes>
             <Route path="/" element={<Landing />} />
             <Route path="/login" element={<AuthPage mode="login" />} />
@@ -56,6 +59,7 @@ function App() {
             <Route path="/reset-password" element={<ResetPassword />} />
             <Route path="/mobile-oauth" element={<MobileOAuthBridge />} />
             <Route path="/privacy" element={<Privacy />} />
+            <Route path="/s/:token" element={<SharedChat />} />
             <Route path="/payment-success" element={<PaymentSuccess />} />
             <Route path="/connectors/oauth-callback" element={<ConnectorOAuthCallback />} />
 
@@ -93,6 +97,7 @@ function App() {
 
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
+          </MobileGate>
         </BrowserRouter>
       </ThemeProvider>
     </Provider>

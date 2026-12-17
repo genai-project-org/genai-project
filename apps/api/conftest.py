@@ -54,6 +54,9 @@ os.environ.setdefault("ADMIN_HMAC_SECRET", "")  # keep AdminHMACMiddleware a no-
 os.environ.setdefault("ADMIN_EMAIL", "")
 os.environ.setdefault("ADMIN_PASSWORD", "")
 os.environ.setdefault("RESEND_API_KEY", "")  # keep email_service in its dev/no-op mode
+os.environ.setdefault("R2_ACCOUNT_ID", "")   # keep file storage "not configured" in tests
+os.environ.setdefault("R2_ACCESS_KEY_ID", "")
+os.environ.setdefault("R2_SECRET_ACCESS_KEY", "")
 os.environ.setdefault("AWS_ACCESS_KEY_ID", "")
 os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "")
 os.environ.setdefault("ANTHROPIC_API_KEY", "")

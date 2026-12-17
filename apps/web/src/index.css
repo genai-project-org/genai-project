@@ -203,6 +203,8 @@ code, pre, .font-mono {
     line-height: 1.6;
 }
 .prose-chat pre code { background: transparent; padding: 0; border: 0; }
+/* The copy-button wrapper (CodeBlock) owns the border; its inner <pre> stays plain. */
+.prose-chat .code-block pre { background: transparent; border: 0; border-radius: 0; margin: 0; }
 .prose-chat blockquote {
     border-left: 3px solid hsl(var(--primary));
     padding-left: 1em;

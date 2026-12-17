@@ -1,5 +1,7 @@
 """Chat/AI Workspace routes with streaming."""
 import os
+import asyncio
+import secrets
 import json
 import logging
 from typing import Optional
@@ -7,11 +9,12 @@ from fastapi import APIRouter, HTTPException, Depends, Request, status
 from fastapi.responses import StreamingResponse
 from bson import ObjectId
 from auth import get_current_user
-from db import conversations_col, messages_col, ai_requests_col, now_iso
+from db import conversations_col, messages_col, ai_requests_col, chat_documents_col, users_col, now_iso
 from models import (
-    SendMessageRequest, RenameConversationRequest, Conversation, Message, User
+    SendMessageRequest, RenameConversationRequest, MessageFeedbackRequest, CustomInstructionsRequest, Conversation, Message, User
 )
 from services.credit_service import has_credits, deduct_credits
+from services.documents import build_document_block
 from services.pricing_engine import spend, resolve_cost
 from services.ai_service import (
     stream_ai_response, MODEL_CATALOG, ensure_model_allowed, is_premium_model,
@@ -19,9 +22,21 @@ from services.ai_service import (
 )
 from services.mcp.orchestrator_service import stream_prompt_with_tools, user_has_enabled_connectors
 from services.workspace_status import ensure_workspace_open
+from services.chat_title import maybe_retitle
+from services import custom_instructions as ci
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
+
+# Strong references to fire-and-forget tasks, so they aren't garbage-collected mid-run.
+_background_tasks: set = set()
+
+
+def _run_in_background(coro) -> None:
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
 
 def _pick_response_stream(user: User, conv_id: str, req: SendMessageRequest, history: list, has_tools: bool):
     """Routes to the MCP tool-loop when the user has any enabled connector,
@@ -31,8 +46,42 @@ def _pick_response_stream(user: User, conv_id: str, req: SendMessageRequest, his
     regardless of which one actually ran.
     """
     if has_tools:
-        return stream_prompt_with_tools(user.id, conv_id, req.content, history, mentions=req.mentions)
+        return stream_prompt_with_tools(user.id, conv_id, req.content, history, model=req.model, mentions=req.mentions)
     return stream_ai_response(conv_id, req.content, history, req.model, attachments=req.attachments, user_id=user.id)
+
+async def _with_documents(req: SendMessageRequest, user_id: str, history_docs: list) -> SendMessageRequest:
+    """The request as the MODEL should see it: the text of every PDF/text file attached anywhere in
+    this conversation goes in front of the user's message, so follow-up questions still have it.
+    Only the model's copy changes; what is saved and shown stays exactly what the user typed."""
+    ids: list = []
+    for d in history_docs:
+        for a in d.get("attachments") or []:
+            if a.get("doc_id") and a["doc_id"] not in ids:
+                ids.append(a["doc_id"])
+    oids = []
+    for i in ids:
+        try:
+            oids.append(ObjectId(i))
+        except Exception:
+            continue          # a made-up id: ignore it
+    if not oids:
+        return req
+    found = {str(d["_id"]): d async for d in chat_documents_col.find({"_id": {"$in": oids}, "user_id": user_id})}
+    block = build_document_block([found[str(o)] for o in oids if str(o) in found])
+    return req.model_copy(update={"content": block + req.content}) if block else req
+
+
+def _history_item(doc: dict) -> dict:
+    """A stored message as the model sees it. A reply that asked the user to choose carries its
+    question as structured data, not text, so spell it out; otherwise the user's answer ("Web")
+    would arrive with no hint of what it answers."""
+    content = doc["content"]
+    asked = (doc.get("question") or {}).get("questions") or []
+    if asked:
+        lines = [f"- {q['question']} (options: {', '.join(q['options'])})" for q in asked]
+        content = f"{content}\n\n[I asked the user to choose:]\n" + "\n".join(lines)
+    return {"role": doc["role"], "content": content}
+
 
 CREDIT_COST_MESSAGE = float(os.environ.get("CREDIT_COST_MESSAGE", "1"))
 
@@ -103,6 +152,47 @@ async def rename_conversation(conv_id: str, req: RenameConversationRequest, user
     return {"ok": True}
 
 
+async def _own_conversation(conv_id: str, user: User) -> dict:
+    try:
+        doc = await conversations_col.find_one({"_id": ObjectId(conv_id), "user_id": user.id})
+    except Exception:
+        doc = None
+    if not doc:
+        raise HTTPException(404, "Conversation not found")
+    return doc
+
+
+def _share_state(doc: dict) -> dict:
+    token = doc.get("share_token")
+    if not token or not doc.get("shared_at"):
+        return {"shared": False}
+    return {"shared": True, "token": token, "path": f"/s/{token}", "shared_at": doc["shared_at"]}
+
+
+@router.get("/conversations/{conv_id}/share")
+async def get_share(conv_id: str, user: User = Depends(get_current_user)):
+    return _share_state(await _own_conversation(conv_id, user))
+
+
+@router.post("/conversations/{conv_id}/share")
+async def make_or_update_share(conv_id: str, user: User = Depends(get_current_user)):
+    """Create a read-only public link, or (if one exists) move its snapshot up to now. The address stays."""
+    doc = await _own_conversation(conv_id, user)
+    if not await messages_col.find_one({"conversation_id": conv_id, "role": {"$in": ["user", "assistant"]}}):
+        raise HTTPException(400, "There's nothing to share yet — send a message first")
+    token = doc.get("share_token") or secrets.token_urlsafe(16)
+    shared_at = now_iso()
+    await conversations_col.update_one({"_id": doc["_id"]}, {"$set": {"share_token": token, "shared_at": shared_at}})
+    return _share_state({"share_token": token, "shared_at": shared_at})
+
+
+@router.delete("/conversations/{conv_id}/share")
+async def stop_sharing(conv_id: str, user: User = Depends(get_current_user)):
+    doc = await _own_conversation(conv_id, user)
+    await conversations_col.update_one({"_id": doc["_id"]}, {"$unset": {"share_token": "", "shared_at": ""}})
+    return {"shared": False}
+
+
 @router.post("/conversations/{conv_id}/pin")
 async def toggle_pin(conv_id: str, user: User = Depends(get_current_user)):
     doc = await conversations_col.find_one({"_id": ObjectId(conv_id), "user_id": user.id})
@@ -120,6 +210,18 @@ async def delete_conversation(conv_id: str, user: User = Depends(get_current_use
     return {"ok": True}
 
 
+@router.get("/instructions")
+async def get_custom_instructions(user: User = Depends(get_current_user)):
+    return {"text": await ci.get_text(user.id), "max_chars": ci.MAX_CHARS}
+
+
+@router.put("/instructions")
+async def set_custom_instructions(req: CustomInstructionsRequest, user: User = Depends(get_current_user)):
+    text = ci.clean(req.text)
+    await users_col.update_one({"_id": ObjectId(user.id)}, {"$set": {"custom_instructions": text, "updated_at": now_iso()}})
+    return {"text": text, "max_chars": ci.MAX_CHARS}
+
+
 @router.post("/messages/{message_id}/flag")
 async def toggle_message_flag(message_id: str, user: User = Depends(get_current_user)):
     """Toggle a personal bookmark on one of the user's own messages."""
@@ -132,6 +234,21 @@ async def toggle_message_flag(message_id: str, user: User = Depends(get_current_
     flagged = not msg.get("flagged", False)
     await messages_col.update_one({"_id": msg["_id"]}, {"$set": {"flagged": flagged}})
     return {"flagged": flagged}
+
+
+@router.post("/messages/{message_id}/feedback")
+async def set_message_feedback(message_id: str, req: MessageFeedbackRequest, user: User = Depends(get_current_user)):
+    """Thumbs up/down on one of the user's own assistant replies; null clears it."""
+    try:
+        msg = await messages_col.find_one({"_id": ObjectId(message_id), "user_id": user.id})
+    except Exception:
+        raise HTTPException(400, "Invalid message id")
+    if not msg:
+        raise HTTPException(404, "Message not found")
+    if msg.get("role") != "assistant":
+        raise HTTPException(400, "Only assistant replies can be rated")
+    await messages_col.update_one({"_id": msg["_id"]}, {"$set": {"feedback": req.value}})
+    return {"feedback": req.value}
 
 
 @router.get("/flagged")
@@ -222,8 +339,9 @@ async def stream_message(req: SendMessageRequest, user: User = Depends(get_curre
 
     # Load history
     history_docs = await messages_col.find({"conversation_id": conv_id}).sort("created_at", 1).to_list(50)
-    history = [{"role": d["role"], "content": d["content"]} for d in history_docs[:-1]]  # exclude the just-inserted user msg from prefix
+    history = [_history_item(d) for d in history_docs[:-1]]  # exclude the just-inserted user msg from prefix
     has_tools = bool(req.mentions) or await user_has_enabled_connectors(user.id)
+    model_req = await _with_documents(req, user.id, history_docs)
 
     async def event_stream():
         yield f"data: {json.dumps({'type': 'conversation', 'conversation_id': conv_id, 'user_message_id': user_msg.id})}\n\n"
@@ -231,9 +349,10 @@ async def stream_message(req: SendMessageRequest, user: User = Depends(get_curre
         model = None
         full_text = ""
         plan_evt = None
+        question_evt = None
         steps_by_id = {}
         try:
-            async for evt in _pick_response_stream(user, conv_id, req, history, has_tools):
+            async for evt in _pick_response_stream(user, conv_id, model_req, history, has_tools):
                 if evt["type"] == "meta":
                     provider = evt["provider"]
                     model = evt["model"]
@@ -253,6 +372,11 @@ async def stream_message(req: SendMessageRequest, user: User = Depends(get_curre
                     elif evt["type"] == "step":
                         steps_by_id[evt["id"]] = {k: v for k, v in evt.items() if k != "type"}
                     yield f"data: {json.dumps(evt)}\n\n"
+                elif evt["type"] == "question":
+                    # The model asked the user to choose: forwarded live and kept on the saved reply,
+                    # so reopening the conversation re-renders the card.
+                    question_evt = {"questions": evt["questions"]}
+                    yield f"data: {json.dumps(evt)}\n\n"
                 elif evt["type"] == "warn":
                     yield f"data: {json.dumps(evt)}\n\n"
                 elif evt["type"] == "error":
@@ -270,6 +394,7 @@ async def stream_message(req: SendMessageRequest, user: User = Depends(get_curre
                     model=model,
                     credits_used=total_cost,
                     plan=plan_evt,
+                    question=question_evt,
                     steps=[s for s in steps_by_id.values() if s["status"] in ("done", "failed", "needs_connect", "awaiting_confirm")],
                 )
                 asst_res = await messages_col.insert_one(asst_msg.to_mongo())
@@ -307,6 +432,8 @@ async def stream_message(req: SendMessageRequest, user: User = Depends(get_curre
                     "created_at": now_iso(),
                 })
                 yield f"data: {json.dumps({'type': 'saved', 'assistant_message_id': str(asst_res.inserted_id), 'credits_used': total_cost, 'balance': balance})}\n\n"
+                # Give a new chat a real title (no-op when it already has one the user chose).
+                _run_in_background(maybe_retitle(conv_id, req.content, full_text))
         except Exception as e:
             logger.exception("Chat stream error")
             yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
@@ -383,20 +510,15 @@ async def send_message(
         .to_list(50)
     )
 
-    history = [
-        {
-            "role": d["role"],
-            "content": d["content"],
-        }
-        for d in history_docs[:-1]
-    ]
+    history = [_history_item(d) for d in history_docs[:-1]]
 
     provider = None
     model = None
     full_text = ""
     has_tools = bool(req.mentions) or await user_has_enabled_connectors(user.id)
+    model_req = await _with_documents(req, user.id, history_docs)
 
-    async for evt in _pick_response_stream(user, conv_id, req, history, has_tools):
+    async for evt in _pick_response_stream(user, conv_id, model_req, history, has_tools):
         # Client tapped Stop (or otherwise dropped the connection) — bail out
         # without saving an assistant message or spending credits, instead of
         # finishing the generation server-side regardless and having it

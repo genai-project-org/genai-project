@@ -18,6 +18,7 @@ from models import User, CreditPack, InterviewPack
 from routers.auth_routes import router as auth_router
 from routers.wallet_routes import router as wallet_router
 from routers.chat_routes import router as chat_router
+from routers.shared_routes import router as shared_router
 from routers.usage_routes import router as usage_router
 from routers.pack_routes import router as pack_router
 from routers.pricing_routes import router as pricing_router
@@ -85,6 +86,7 @@ app.include_router(legal_router, include_in_schema=False)
 api_router.include_router(auth_router, prefix="/auth")
 api_router.include_router(wallet_router)
 api_router.include_router(chat_router)
+api_router.include_router(shared_router)
 api_router.include_router(usage_router)
 api_router.include_router(pack_router)
 api_router.include_router(pricing_router)

@@ -271,6 +271,37 @@ class LlmChat:
             f"Tool-use isn't supported for provider {self.provider!r} — only anthropic (with an openai fallback) and openai."
         )
 
+    async def stream_with_tools(self, messages: list, tools: list,
+                                system: Optional[str] = None, max_tokens: Optional[int] = None):
+        """Like create_with_tools, but yields ("delta", text) as text arrives and ends with
+        ("final", message) — the same Message shape create_with_tools returns, so callers keep
+        reading tool_use blocks from it. Only Anthropic streams; if that fails before any text
+        went out (or the provider is OpenAI) it falls back to the single, non-streaming call and
+        yields just ("final", ...). A failure after text was already sent is raised."""
+        if self.provider == "anthropic":
+            sent_text = False
+            try:
+                client = AsyncAnthropic(api_key=_require_key("anthropic"))
+                async with client.messages.stream(
+                    model=self.model,
+                    max_tokens=max_tokens or self.max_tokens,
+                    system=system if system is not None else (self.system or None),
+                    messages=self._sanitize_for_anthropic(messages),
+                    tools=tools,
+                ) as stream:
+                    async for text in stream.text_stream:
+                        if text:
+                            sent_text = True
+                            yield ("delta", text)
+                    final = await stream.get_final_message()
+                yield ("final", final)
+                return
+            except Exception as e:
+                if sent_text:
+                    raise
+                logger.warning(f"LlmChat.stream_with_tools: Anthropic stream failed ({e!r}); using a single call")
+        yield ("final", await self.create_with_tools(messages, tools, system, max_tokens))
+
     async def _create_with_tools_anthropic(self, messages: list, tools: list,
                                            system: Optional[str], max_tokens: Optional[int]):
         client = AsyncAnthropic(api_key=_require_key("anthropic"))

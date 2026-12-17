@@ -8,9 +8,10 @@ import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import {
   Send, Sparkles, MessageSquare, Trash2, Pin, PinOff, Loader2,
-  Copy, Check, Search, Plus, Paperclip, X, ImageIcon, ChevronRight, Pencil, Flag,
+  Copy, Check, Search, Plus, Paperclip, ChevronRight, Pencil, Flag,
   Share2, GraduationCap, Activity, Briefcase, Megaphone, Palette, Smile, Target, Plane,
   Mail, ListChecks, FolderOpen, Code2, Headset, ShoppingCart, CalendarDays, Users2,
+  Square, RotateCcw, ArrowDown, ThumbsUp, ThumbsDown, FileText,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import ReactMarkdown from 'react-markdown';
@@ -20,6 +21,12 @@ import 'highlight.js/styles/github-dark.css';
 import { CHAT } from '@/constants/testIds';
 import { cn } from '@/lib/utils';
 import WorkspaceTimeline from '@/components/WorkspaceTimeline';
+import QuestionCard from '@/components/chat/QuestionCard';
+import CodeBlock from '@/components/chat/CodeBlock';
+import AttachmentPreview from '@/components/chat/AttachmentPreview';
+import CustomInstructionsDialog from '@/components/chat/CustomInstructionsDialog';
+import ShareChatDialog from '@/components/chat/ShareChatDialog';
+import { groupConversations } from '@/lib/chatGroups';
 import {
   MentionChips, MentionPopup, activeMention, connectorHandle, extractMentions, filterConnectors,
 } from '@/components/MentionPicker';
@@ -158,6 +165,8 @@ const TEMPLATE_CATEGORIES = [
 
 export default function Chat() {
   const [conversations, setConversations] = useState([]);
+  const [renamingId, setRenamingId] = useState(null);
+  const [renameDraft, setRenameDraft] = useState('');
   const [activeId, setActiveId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [flagged, setFlagged] = useState([]);
@@ -175,15 +184,19 @@ export default function Chat() {
   const [meta, setMeta] = useState(null);
   const [search, setSearch] = useState('');
   const [attachments, setAttachments] = useState([]);
-  const [promptCat, setPromptCat] = useState(0);
+  const [promptCat, setPromptCat] = useState(null); // starter prompts stay folded until a category is picked
   const [models, setModels] = useState([]);
   const [model, setModel] = useState(null);
   const [openTpl, setOpenTpl] = useState(null);
-  const [tplOpen, setTplOpen] = useState(true);
+  const [tplOpen, setTplOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const scrollRef = useRef(null);
+  const abortRef = useRef(null);          // AbortController of the reply being streamed
+  const stickToBottomRef = useRef(true);   // follow new text only while the reader is at the bottom
+  const titleTimerRef = useRef(null);
+  const [showJump, setShowJump] = useState(false);
   const dispatch = useDispatch();
   const { access_token } = useSelector((s) => s.auth);
 
@@ -235,6 +248,19 @@ export default function Chat() {
     }
   };
 
+  // Thumbs up/down on a reply: click again to clear. Shown at once, put back if the save fails.
+  const rateMessage = async (message, value) => {
+    const next = message.feedback === value ? null : value;
+    const set = (feedback) => setMessages((m) => m.map((x) => (x.id === message.id ? { ...x, feedback } : x)));
+    set(next);
+    try {
+      await api.post(`/chat/messages/${message.id}/feedback`, { value: next });
+    } catch (e) {
+      set(message.feedback ?? null);
+      toast.error(e.response?.data?.detail || 'Could not save your feedback');
+    }
+  };
+
   // Editing a prompt drops it and everything after it, then resends — same as starting the
   // conversation over from that point. The server truncates first so its history matches
   // what the user sees; if that fails we resend nothing rather than duplicate the thread.
@@ -253,9 +279,30 @@ export default function Chat() {
     await handleSend(newText, message.attachments || []);
   };
 
+  // Follow the stream only while the reader is at the bottom; scrolling up to read frees them
+  // from being yanked down, and a "latest" button brings them back.
   useEffect(() => {
-    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-  }, [messages, streamText]);
+    const el = scrollRef.current;
+    if (el && stickToBottomRef.current) el.scrollTop = el.scrollHeight;
+  }, [messages, streamText, runSteps]);
+
+  const onScrollChat = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    stickToBottomRef.current = atBottom;
+    setShowJump(!atBottom);
+  };
+
+  const jumpToLatest = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    stickToBottomRef.current = true;
+    setShowJump(false);
+    el.scrollTo ? el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }) : (el.scrollTop = el.scrollHeight);
+  };
+
+  useEffect(() => () => clearTimeout(titleTimerRef.current), []);
 
   // `overrideText`/`overrideAttachments` are set when resending an edited prompt — the
   // composer is left alone in that case. Callers must invoke this explicitly, never as a
@@ -296,12 +343,19 @@ export default function Chat() {
   const handleSend = async (overrideText, overrideAttachments) => {
     const resending = typeof overrideText === 'string';
     const text = (resending ? overrideText : input).trim();
-    const sentAttachments = resending ? (overrideAttachments || []) : [...attachments];
+    // The preview fields only exist for the card above the box; the server needs just the reference.
+    const sentAttachments = resending ? (overrideAttachments || []) : attachments.map(({ chars, truncated, preview, ocr_pictures, ...ref }) => ref);
     if ((!text && sentAttachments.length === 0) || streaming) return;
-    if (!text) { toast.error('Please add a message with your image'); return; }
+    // A file still on its way up would be left out of the message (and appear afterwards), so wait for it.
+    if (!resending && uploading) { toast.error('Please wait for your file to finish uploading, then send.'); return; }
+    if (!text) { toast.error('Please add a message with your file'); return; }
 
     if (!resending) { setInput(''); setAttachments([]); }
     setStreaming(true);
+    stickToBottomRef.current = true;
+    setShowJump(false);
+    const controller = new AbortController();
+    abortRef.current = controller;
     setStreamText('');
     setMeta(null);
     setToolStatus(null);
@@ -311,9 +365,17 @@ export default function Chat() {
     const tempUserMsg = { id: 'tmp-' + Date.now(), role: 'user', content: text, attachments: sentAttachments };
     setMessages((m) => [...m, tempUserMsg]);
 
+    // Kept outside the try so a Stop (which aborts the read) can still keep what had arrived.
+    let finalText = '';
+    let finalMeta = null;
+    let finalPlan = null;
+    let finalQuestion = null;
+    let savedId = null;
+    const stepMap = new Map();
     try {
       const res = await fetch(`${API_BASE}/chat/stream`, {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${access_token}`,
@@ -327,11 +389,7 @@ export default function Chat() {
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
-      let finalText = '';
       let convId = activeId;
-      let finalMeta = null;
-      let finalPlan = null;
-      const stepMap = new Map();
       let errText = '';
 
       while (true) {
@@ -361,6 +419,10 @@ export default function Chat() {
               finalText += obj.content;
               setStreamText(finalText);
               setToolStatus(null);
+            } else if (obj.type === 'reset') {
+              // The text streamed so far was a plan that is now shown in the timeline.
+              finalText = '';
+              setStreamText('');
             } else if (obj.type === 'error') {
               errText = obj.message;
               toast.error(obj.message);
@@ -371,6 +433,9 @@ export default function Chat() {
               const { type: _t, ...step } = obj;
               stepMap.set(step.id, step);
               setRunSteps([...stepMap.values()]);
+            } else if (obj.type === 'question') {
+              // The assistant is asking the user to choose; shown as a card under its message.
+              finalQuestion = { questions: obj.questions };
             } else if (obj.type === 'warn') {
               toast.info(obj.message);
             } else if (obj.type === 'tool_status') {
@@ -378,6 +443,7 @@ export default function Chat() {
               // service's tool is being called — not part of the saved reply.
               setToolStatus(obj.message);
             } else if (obj.type === 'saved') {
+              savedId = obj.assistant_message_id || null;
               // The stream carries the new balance, so no extra GET /wallet/ round-trip.
               if (typeof obj.balance === 'number') dispatch(setWalletBalance(obj.balance));
             }
@@ -388,22 +454,52 @@ export default function Chat() {
       if (!finalText && stepMap.size > 0) finalText = errText || 'The run ended before a final answer was produced.';
       if (finalText) {
         setMessages((m) => [...m, {
-          id: 'asst-' + Date.now(), role: 'assistant', content: finalText,
+          id: savedId || 'asst-' + Date.now(), role: 'assistant', content: finalText,
           provider: finalMeta?.provider, model: finalMeta?.model,
-          plan: finalPlan, steps: [...stepMap.values()],
+          plan: finalPlan, steps: [...stepMap.values()], question: finalQuestion,
         }]);
       }
       setStreamText('');
       setRunPlan(null);
       setRunSteps([]);
       setMeta(null);
-      // Refresh conversations list
+      // Refresh conversations list; the server names a new chat a moment after the first reply.
       loadConversations();
+      clearTimeout(titleTimerRef.current);
+      titleTimerRef.current = setTimeout(loadConversations, 4000);
     } catch (err) {
-      toast.error(err.message || 'Failed to send');
+      if (err?.name === 'AbortError' || controller.signal.aborted) {
+        // The user pressed Stop: keep whatever had arrived, marked as stopped. (The server
+        // saves and charges only for finished replies, so this partial one is local to this view.)
+        if (finalText || stepMap.size > 0) {
+          setMessages((m) => [...m, {
+            id: 'asst-' + Date.now(), role: 'assistant', content: finalText,
+            provider: finalMeta?.provider, model: finalMeta?.model,
+            plan: finalPlan, steps: [...stepMap.values()], question: finalQuestion, stopped: true,
+          }]);
+        }
+        setStreamText('');
+        setRunPlan(null);
+        setRunSteps([]);
+        setMeta(null);
+      } else {
+        toast.error(err.message || 'Failed to send');
+      }
     } finally {
+      if (abortRef.current === controller) abortRef.current = null;
       setStreaming(false);
     }
+  };
+
+  const stopStreaming = () => abortRef.current?.abort();
+
+  // Regenerate = ask the same question again: drop the user's message and everything after it
+  // (same server-side truncation as editing a prompt), then send it unchanged.
+  const regenerate = () => {
+    if (streaming) return;
+    const lastAsst = messages.map((m) => m.role).lastIndexOf('assistant');
+    const prompt = [...messages.slice(0, lastAsst)].reverse().find((m) => m.role === 'user');
+    if (prompt) editMessage(prompt, prompt.content);
   };
 
   const deleteConv = async (id) => {
@@ -411,6 +507,22 @@ export default function Chat() {
     if (activeId === id) { setActiveId(null); setMessages([]); }
     loadConversations();
     loadFlagged();   // its messages are gone, so any flags on them are too
+  };
+
+  const startRename = (c) => { setRenamingId(c.id); setRenameDraft(c.title); };
+  const cancelRename = () => setRenamingId(null);
+  const commitRename = async (c) => {
+    if (renamingId !== c.id) return;   // Escape or a second blur already handled it
+    const title = renameDraft.trim();
+    setRenamingId(null);
+    if (!title || title === c.title) return;
+    setConversations((list) => list.map((x) => (x.id === c.id ? { ...x, title } : x)));
+    try {
+      await api.patch(`/chat/conversations/${c.id}`, { title });
+    } catch (err) {
+      setConversations((list) => list.map((x) => (x.id === c.id ? { ...x, title: c.title } : x)));
+      toast.error(err.response?.data?.detail || "Couldn't rename that chat");
+    }
   };
 
   const togglePin = async (id) => {
@@ -428,14 +540,21 @@ export default function Chat() {
     try {
       const uploaded = [];
       for (const file of files) {
-        if (!file.type.startsWith('image/')) { toast.error(`${file.name}: only images supported`); continue; }
         if (file.size > 8 * 1024 * 1024) { toast.error(`${file.name}: max 8MB`); continue; }
         const form = new FormData();
         form.append('file', file);
-        const { data } = await api.post('/uploads/image', form, {
-          headers: { 'Content-Type': 'multipart/form-data' },
-        });
-        uploaded.push({ url: data.url, content_type: data.content_type, filename: data.filename, key: data.key });
+        const headers = { 'Content-Type': 'multipart/form-data' };
+        if (file.type.startsWith('image/')) {
+          const { data } = await api.post('/uploads/image', form, { headers });
+          uploaded.push({ url: data.url, content_type: data.content_type, filename: data.filename, key: data.key });
+        } else {
+          // PDFs and text/code files: the server reads the text and we keep only a reference.
+          const { data } = await api.post('/uploads/document', form, { headers });
+          uploaded.push({
+            kind: 'document', doc_id: data.doc_id, filename: data.filename, content_type: data.content_type,
+            chars: data.chars, truncated: data.truncated, preview: data.preview, ocr_pictures: data.ocr_pictures, // for the preview card only; not sent
+          });
+        }
       }
       setAttachments((a) => [...a, ...uploaded]);
     } catch (err) {
@@ -535,25 +654,57 @@ export default function Chat() {
           )}
         </div>
 
+        <div className="border-b border-border p-2" data-testid="chat-custom-instructions">
+          <CustomInstructionsDialog />
+        </div>
+
         <div className="flex-1 overflow-y-auto p-2">
           {filtered.length === 0 && <div className="text-xs text-muted-foreground text-center py-8">No conversations yet</div>}
-          {filtered.map((c) => (
-            <div key={c.id} data-testid={CHAT.conversationItem}
-              className={cn(
-                'group flex items-center gap-2 rounded-md px-2 py-1.5 cursor-pointer text-sm mb-0.5',
-                activeId === c.id ? 'bg-accent' : 'hover:bg-accent/60'
-              )}
-              onClick={() => openConv(c.id)}
-            >
-              <MessageSquare className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
-              <span className="truncate flex-1">{c.title}</span>
-              {c.pinned && <Pin className="h-3 w-3 text-primary" />}
-              <button onClick={(e) => { e.stopPropagation(); togglePin(c.id); }} className="opacity-0 group-hover:opacity-100 hover:text-foreground text-muted-foreground p-0.5">
-                {c.pinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
-              </button>
-              <button onClick={(e) => { e.stopPropagation(); deleteConv(c.id); }} className="opacity-0 group-hover:opacity-100 hover:text-destructive text-muted-foreground p-0.5">
-                <Trash2 className="h-3 w-3" />
-              </button>
+          {groupConversations(filtered).map((group) => (
+            <div key={group.label}>
+              <div data-testid="chat-group-label" className="px-2 pt-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-muted-foreground/70">
+                {group.label}
+              </div>
+              {group.items.map((c) => (
+                <div key={c.id} data-testid={CHAT.conversationItem}
+                  className={cn(
+                    'group flex items-center gap-2 rounded-md px-2 py-1.5 cursor-pointer text-sm mb-0.5',
+                    activeId === c.id ? 'bg-accent' : 'hover:bg-accent/60'
+                  )}
+                  onClick={() => openConv(c.id)}
+                >
+                  <MessageSquare className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
+                  {renamingId === c.id ? (
+                    <input
+                      data-testid="chat-rename-input"
+                      autoFocus
+                      value={renameDraft}
+                      maxLength={120}
+                      aria-label="Chat name"
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      onClick={(e) => e.stopPropagation()}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') { e.preventDefault(); commitRename(c); }
+                        else if (e.key === 'Escape') { e.preventDefault(); cancelRename(); }
+                      }}
+                      onBlur={() => commitRename(c)}
+                      className="min-w-0 flex-1 rounded border border-border bg-background px-1 py-0.5 text-sm outline-none focus:border-primary"
+                    />
+                  ) : (
+                    <span className="truncate flex-1" onDoubleClick={(e) => { e.stopPropagation(); startRename(c); }}>{c.title}</span>
+                  )}
+                  {c.pinned && <Pin className="h-3 w-3 text-primary" />}
+                  <button aria-label="Rename chat" title="Rename" onClick={(e) => { e.stopPropagation(); startRename(c); }} className="opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-foreground text-muted-foreground p-0.5">
+                    <Pencil className="h-3 w-3" />
+                  </button>
+                  <button onClick={(e) => { e.stopPropagation(); togglePin(c.id); }} className="opacity-0 group-hover:opacity-100 hover:text-foreground text-muted-foreground p-0.5">
+                    {c.pinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
+                  </button>
+                  <button onClick={(e) => { e.stopPropagation(); deleteConv(c.id); }} className="opacity-0 group-hover:opacity-100 hover:text-destructive text-muted-foreground p-0.5">
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
             </div>
           ))}
         </div>
@@ -561,7 +712,12 @@ export default function Chat() {
 
       {/* Chat area */}
       <div className="flex-1 flex flex-col min-w-0">
-        <div ref={scrollRef} className="flex-1 overflow-y-auto">
+        {activeId && messages.length > 0 && (
+          <div className="flex justify-end border-b border-border px-3 py-1" data-testid="chat-topbar">
+            <ShareChatDialog conversationId={activeId} />
+          </div>
+        )}
+        <div ref={scrollRef} onScroll={onScrollChat} className="relative flex-1 overflow-y-auto">
           {messages.length === 0 && !streaming && (
             <div data-testid={CHAT.emptyState} className="h-full flex flex-col items-center justify-center px-4 text-center">
               <div className="h-14 w-14 rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center mb-6">
@@ -569,14 +725,14 @@ export default function Chat() {
               </div>
               <h2 className="font-display text-3xl font-medium tracking-tight">How can I help you today?</h2>
               <p className="text-muted-foreground mt-2 text-sm max-w-md">
-                Pick a model below the input, then start chatting.
+                Ask anything, or @mention a connected app to take action. Pick a starter below if you like.
               </p>
               <div className="mt-8 w-full max-w-2xl">
                 <div className="flex flex-wrap gap-2 justify-center mb-4" data-testid="chat-prompt-categories">
                   {TEMPLATE_CATEGORIES.map((c, idx) => (
                     <button
                       key={c.category}
-                      onClick={() => setPromptCat(idx)}
+                      onClick={() => setPromptCat(promptCat === idx ? null : idx)}
                       className={cn(
                         'inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-sm border transition-all',
                         promptCat === idx
@@ -589,25 +745,33 @@ export default function Chat() {
                     </button>
                   ))}
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {TEMPLATE_CATEGORIES[promptCat].prompts.map((s) => (
-                    <button key={s.title} onClick={() => setInput(s.prompt)} className="text-left rounded-lg border border-border bg-card hover:border-primary/40 transition-colors px-4 py-3">
-                      <div className="text-sm font-medium">{s.title}</div>
-                      <div className="text-xs text-muted-foreground mt-1 line-clamp-2 whitespace-pre-line">{s.prompt}</div>
-                    </button>
-                  ))}
-                </div>
+                {promptCat !== null && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {TEMPLATE_CATEGORIES[promptCat].prompts.map((s) => (
+                      <button key={s.title} onClick={() => setInput(s.prompt)} className="text-left rounded-lg border border-border bg-card hover:border-primary/40 transition-colors px-4 py-3">
+                        <div className="text-sm font-medium">{s.title}</div>
+                        <div className="text-xs text-muted-foreground mt-1 line-clamp-2 whitespace-pre-line">{s.prompt}</div>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}
 
           <div className="max-w-3xl mx-auto px-4 py-6 space-y-6">
-            {messages.map((m) => (
+            {messages.map((m, i) => (
               <MessageBlock
                 key={m.id}
                 message={m}
                 onEdit={streaming ? undefined : editMessage}
                 onFlag={toggleFlag}
+                onRate={rateMessage}
+                onRegenerate={!streaming && m.role === 'assistant' && i === messages.length - 1 ? regenerate : undefined}
+                onAnswer={(text) => handleSend(text)}
+                answered={i < messages.length - 1}
+                answerText={messages[i + 1]?.role === 'user' ? messages[i + 1].content : undefined}
+                answerDisabled={streaming}
               />
             ))}
             {streaming && (runPlan || runSteps.length > 0) && (
@@ -627,22 +791,27 @@ export default function Chat() {
           </div>
         </div>
 
+        {showJump && (
+          <div className="relative">
+            <button
+              type="button"
+              onClick={jumpToLatest}
+              aria-label="Scroll to latest message"
+              data-testid="chat-jump-latest"
+              className="absolute -top-12 left-1/2 z-10 -translate-x-1/2 flex h-8 w-8 items-center justify-center rounded-full border border-border bg-card shadow-md hover:bg-accent"
+            >
+              <ArrowDown className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
         {/* Input */}
         <div className="border-t border-border bg-background p-4">
           <div className="max-w-3xl mx-auto">
             {attachments.length > 0 && (
-              <div className="mb-2 flex flex-wrap gap-2">
+              <div className="mb-2 flex max-h-56 flex-wrap gap-2 overflow-y-auto">
                 {attachments.map((att, idx) => (
-                  <div key={idx} className="relative group inline-flex items-center gap-2 rounded-lg border border-border bg-card px-2 py-1.5 text-xs">
-                    <ImageIcon className="h-3.5 w-3.5 text-primary" />
-                    <span className="truncate max-w-[120px]">{att.filename}</span>
-                    <button
-                      onClick={() => removeAttachment(idx)}
-                      className="h-4 w-4 rounded-full hover:bg-destructive/20 hover:text-destructive flex items-center justify-center"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </div>
+                  <AttachmentPreview key={idx} attachment={att} onRemove={() => removeAttachment(idx)} />
                 ))}
               </div>
             )}
@@ -686,26 +855,40 @@ export default function Chat() {
                 rows={1}
                 className="min-h-[52px] max-h-[200px] resize-none border-0 focus-visible:ring-0 pr-24 pl-12 py-3.5"
               />
-              <input ref={fileInputRef} type="file" accept="image/*" multiple hidden onChange={handleFilePick} data-testid="chat-file-input" />
+              <input ref={fileInputRef} type="file" accept="image/*,application/pdf,.pdf,.docx,.pptx,.xlsx,.txt,.md,.csv,.tsv,.json,.jsonl,.xml,.yaml,.yml,.toml,.ini,.log,.html,.css,.js,.jsx,.ts,.tsx,.py,.java,.c,.h,.cpp,.cs,.go,.rs,.rb,.php,.sh,.sql" multiple hidden onChange={handleFilePick} data-testid="chat-file-input" />
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={uploading || streaming}
                 className="absolute left-2 bottom-2.5 h-8 w-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
                 data-testid="chat-attach-btn"
-                title="Attach image"
+                title="Attach an image or document (PDF, Word, PowerPoint, Excel, text)"
               >
                 {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Paperclip className="h-4 w-4" />}
               </button>
-              <Button
-                data-testid={CHAT.sendBtn}
-                onClick={() => handleSend()}
-                disabled={(!input.trim() && attachments.length === 0) || streaming}
-                size="icon"
-                className="absolute right-2 bottom-2 h-8 w-8 rounded-lg"
-              >
-                {streaming ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-              </Button>
+              {streaming ? (
+                <Button
+                  data-testid="chat-stop-btn"
+                  onClick={stopStreaming}
+                  aria-label="Stop generating"
+                  title="Stop generating"
+                  size="icon"
+                  className="absolute right-2 bottom-2 h-8 w-8 rounded-lg"
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                </Button>
+              ) : (
+                <Button
+                  data-testid={CHAT.sendBtn}
+                  onClick={() => handleSend()}
+                  disabled={uploading || (!input.trim() && attachments.length === 0)}
+                  aria-label="Send message"
+                  size="icon"
+                  className="absolute right-2 bottom-2 h-8 w-8 rounded-lg"
+                >
+                  <Send className="h-4 w-4" />
+                </Button>
+              )}
             </div>
             <div className="text-xs text-muted-foreground text-center mt-2">
               Enter to send, Shift+Enter for newline
@@ -717,7 +900,7 @@ export default function Chat() {
   );
 }
 
-function MessageBlock({ message, onEdit, onFlag }) {
+function MessageBlock({ message, onEdit, onFlag, onRate, onRegenerate, onAnswer, answered, answerText, answerDisabled }) {
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(message.content);
@@ -793,7 +976,14 @@ function MessageBlock({ message, onEdit, onFlag }) {
           {message.attachments && message.attachments.length > 0 && (
             <div className={cn('flex flex-wrap gap-2', isUser ? 'mb-2' : 'mb-3')}>
               {message.attachments.map((att, idx) => (
-                <img key={idx} src={att.url} alt={att.filename} className="rounded-lg max-h-48 max-w-full border border-border" />
+                att.kind === 'document' ? (
+                  <div key={idx} className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs">
+                    <FileText className="h-3.5 w-3.5 text-primary" />
+                    <span className="truncate max-w-[200px]">{att.filename}</span>
+                  </div>
+                ) : (
+                  <img key={idx} src={att.url} alt={att.filename} className="rounded-lg max-h-48 max-w-full border border-border" />
+                )
               ))}
             </div>
           )}
@@ -801,16 +991,50 @@ function MessageBlock({ message, onEdit, onFlag }) {
             <WorkspaceTimeline plan={message.plan} steps={message.steps} />
           )}
           <div className={cn('prose-chat', message.streaming && 'cursor-blink')}>
-            <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]}>
+            <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]} components={{ pre: CodeBlock }}>
               {message.content}
             </ReactMarkdown>
           </div>
+          {!isUser && !message.streaming && message.question?.questions?.length > 0 && (
+            <QuestionCard
+              questions={message.question.questions}
+              answered={!!answered}
+              answer={answerText}
+              disabled={answerDisabled}
+              onSubmit={onAnswer}
+            />
+          )}
           {!isUser && !message.streaming && (
             <div className="flex items-center gap-3 mt-3 opacity-0 group-hover:opacity-100 transition-opacity">
               <button onClick={copy} className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1.5">
                 {copied ? <><Check className="h-3 w-3" /> Copied</> : <><Copy className="h-3 w-3" /> Copy</>}
               </button>
+              {onRate && !message.stopped && hasRow && !String(message.id).startsWith('asst-') && (
+                <>
+                  {[['up', 'Good response', ThumbsUp], ['down', 'Bad response', ThumbsDown]].map(([value, label, Icon]) => (
+                    <button
+                      key={value}
+                      onClick={() => onRate(message, value)}
+                      aria-label={label}
+                      aria-pressed={message.feedback === value}
+                      className={cn('text-xs flex items-center', message.feedback === value ? 'text-primary' : 'text-muted-foreground hover:text-foreground')}
+                    >
+                      <Icon className={cn('h-3.5 w-3.5', message.feedback === value && 'fill-current')} />
+                    </button>
+                  ))}
+                </>
+              )}
+              {onRegenerate && (
+                <button
+                  onClick={onRegenerate}
+                  aria-label="Regenerate response"
+                  className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1.5"
+                >
+                  <RotateCcw className="h-3 w-3" /> Regenerate
+                </button>
+              )}
               {message.model && <span className="text-xs text-muted-foreground">{message.model}</span>}
+              {message.stopped && <span className="text-xs text-muted-foreground italic">Stopped</span>}
             </div>
           )}
           {isUser && (
