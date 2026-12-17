@@ -38,22 +38,14 @@ def fake_model(monkeypatch):
     FakeChat.script = [([], [SimpleNamespace(type="text", text="ok")]) for _ in range(6)]
 
 
-def test_upload_returns_a_reference_and_a_preview(client, auth_user):
+def test_upload_returns_a_reference_not_the_text(client, auth_user):
     _, _, headers = auth_user
     r = _upload(client, headers)
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["filename"] == "notes.txt" and body["kind"] == "document" and body["chars"] == 29
     assert body["truncated"] is False and body["doc_id"]
-    assert body["preview"] == "The launch code is PINEAPPLE."
-
-
-def test_upload_includes_a_short_preview_but_never_the_whole_file(client, auth_user):
-    _, _, headers = auth_user
-    long_text = ("First line of the file\n" + "x" * 5000).encode()
-    body = _upload(client, headers, "long.txt", long_text).json()
-    assert body["preview"].startswith("First line of the file")
-    assert len(body["preview"]) <= 300 and body["chars"] > 5000
+    assert "PINEAPPLE" not in r.text
 
 
 def test_upload_needs_login(client):

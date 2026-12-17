@@ -411,8 +411,8 @@ describe('Document attachments', () => {
     api.post.mockResolvedValue({ data: DOC });
     renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
     await pick(new File(['hello'], 'notes.txt', { type: 'text/plain' }));
-    await screen.findByText('notes.txt');
-    fireEvent.click(screen.getByRole('button', { name: /remove notes\.txt/i }));
+    const chip = (await screen.findByText('notes.txt')).closest('div');
+    fireEvent.click(within(chip).getByRole('button'));
     expect(screen.queryByText('notes.txt')).not.toBeInTheDocument();
   });
 
@@ -432,67 +432,5 @@ describe('Document attachments', () => {
     fireEvent.click(await screen.findByText('Docs chat'));
     expect(await screen.findByText('notes.txt')).toBeInTheDocument();
     expect(document.querySelector('img[alt="notes.txt"]')).toBeNull();
-  });
-});
-
-describe('Attachment preview card', () => {
-  const pick = async (file) => fireEvent.change(await screen.findByTestId('chat-file-input'), { target: { files: [file] } });
-  const DOC = {
-    doc_id: 'd1', kind: 'document', filename: 'notes.txt', content_type: 'text/plain',
-    chars: 1234, truncated: false, preview: 'Project Orion status notes\nBudget: 4.2 lakh',
-  };
-
-  test('shows the file type, size and the first lines before you send', async () => {
-    api.post.mockResolvedValue({ data: DOC });
-    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
-    await pick(new File(['x'], 'notes.txt', { type: 'text/plain' }));
-    const card = await screen.findByTestId('attachment-preview');
-    expect(within(card).getByText('notes.txt')).toBeInTheDocument();
-    expect(within(card).getByText(/TXT/)).toBeInTheDocument();
-    expect(within(card).getByText(/1,234 characters/)).toBeInTheDocument();
-    expect(within(card).getByText(/Project Orion status notes/)).toBeInTheDocument();
-  });
-
-  test('says when only the start of a long file will be used', async () => {
-    api.post.mockResolvedValue({ data: { ...DOC, chars: 40000, truncated: true } });
-    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
-    await pick(new File(['x'], 'big.txt', { type: 'text/plain' }));
-    expect(await screen.findByText(/only the first part/i)).toBeInTheDocument();
-  });
-
-  test('the card can be expanded and collapsed', async () => {
-    api.post.mockResolvedValue({ data: DOC });
-    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
-    await pick(new File(['x'], 'notes.txt', { type: 'text/plain' }));
-    const toggle = await screen.findByRole('button', { name: /show more/i });
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.click(toggle);
-    expect(screen.getByRole('button', { name: /show less/i })).toHaveAttribute('aria-expanded', 'true');
-  });
-
-  test('a PDF is labelled PDF', async () => {
-    api.post.mockResolvedValue({ data: { ...DOC, filename: 'invoice.pdf', content_type: 'application/pdf' } });
-    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
-    await pick(new File(['x'], 'invoice.pdf', { type: 'application/pdf' }));
-    expect(within(await screen.findByTestId('attachment-preview')).getByText(/PDF/)).toBeInTheDocument();
-  });
-
-  test('the preview text is not sent to the server with the message', async () => {
-    const { calls } = fakeStream();
-    api.post.mockResolvedValue({ data: DOC });
-    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
-    await pick(new File(['x'], 'notes.txt', { type: 'text/plain' }));
-    await screen.findByTestId('attachment-preview');
-    await send('summarise');
-    await waitFor(() => expect(calls).toHaveLength(1));
-    expect(calls[0].body.attachments[0]).toEqual({ kind: 'document', doc_id: 'd1', filename: 'notes.txt', content_type: 'text/plain' });
-  });
-
-  test('an image attachment shows a small thumbnail', async () => {
-    api.post.mockResolvedValue({ data: { url: 'http://img/a.png', content_type: 'image/png', filename: 'a.png', key: 'k' } });
-    renderWithProviders(<Chat />, { preloadedState: AUTH, route: '/chat' });
-    await pick(new File(['x'], 'a.png', { type: 'image/png' }));
-    const card = await screen.findByTestId('attachment-preview');
-    expect(within(card).getByRole('img', { name: 'a.png' })).toHaveAttribute('src', 'http://img/a.png');
   });
 });
