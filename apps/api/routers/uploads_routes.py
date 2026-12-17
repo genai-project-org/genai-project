@@ -58,4 +58,5 @@ async def upload_document(file: UploadFile = File(...), user: User = Depends(get
     return {
         "doc_id": str(res.inserted_id), "kind": "document", "filename": filename,
         "content_type": file.content_type or "", "chars": len(text), "truncated": truncated,
+        "preview": text[:300],   # a snippet for the attach card; the full text stays on the server
     }

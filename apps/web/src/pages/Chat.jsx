@@ -8,7 +8,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import {
   Send, Sparkles, MessageSquare, Trash2, Pin, PinOff, Loader2,
-  Copy, Check, Search, Plus, Paperclip, X, ImageIcon, ChevronRight, Pencil, Flag,
+  Copy, Check, Search, Plus, Paperclip, ChevronRight, Pencil, Flag,
   Share2, GraduationCap, Activity, Briefcase, Megaphone, Palette, Smile, Target, Plane,
   Mail, ListChecks, FolderOpen, Code2, Headset, ShoppingCart, CalendarDays, Users2,
   Square, RotateCcw, ArrowDown, ThumbsUp, ThumbsDown, FileText,
@@ -23,6 +23,7 @@ import { cn } from '@/lib/utils';
 import WorkspaceTimeline from '@/components/WorkspaceTimeline';
 import QuestionCard from '@/components/chat/QuestionCard';
 import CodeBlock from '@/components/chat/CodeBlock';
+import AttachmentPreview from '@/components/chat/AttachmentPreview';
 import { groupConversations } from '@/lib/chatGroups';
 import {
   MentionChips, MentionPopup, activeMention, connectorHandle, extractMentions, filterConnectors,
@@ -338,7 +339,8 @@ export default function Chat() {
   const handleSend = async (overrideText, overrideAttachments) => {
     const resending = typeof overrideText === 'string';
     const text = (resending ? overrideText : input).trim();
-    const sentAttachments = resending ? (overrideAttachments || []) : [...attachments];
+    // The preview fields only exist for the card above the box; the server needs just the reference.
+    const sentAttachments = resending ? (overrideAttachments || []) : attachments.map(({ chars, truncated, preview, ...ref }) => ref);
     if ((!text && sentAttachments.length === 0) || streaming) return;
     if (!text) { toast.error('Please add a message with your file'); return; }
 
@@ -526,7 +528,10 @@ export default function Chat() {
         } else {
           // PDFs and text/code files: the server reads the text and we keep only a reference.
           const { data } = await api.post('/uploads/document', form, { headers });
-          uploaded.push({ kind: 'document', doc_id: data.doc_id, filename: data.filename, content_type: data.content_type });
+          uploaded.push({
+            kind: 'document', doc_id: data.doc_id, filename: data.filename, content_type: data.content_type,
+            chars: data.chars, truncated: data.truncated, preview: data.preview, // for the preview card only; not sent
+          });
         }
       }
       setAttachments((a) => [...a, ...uploaded]);
@@ -752,18 +757,9 @@ export default function Chat() {
         <div className="border-t border-border bg-background p-4">
           <div className="max-w-3xl mx-auto">
             {attachments.length > 0 && (
-              <div className="mb-2 flex flex-wrap gap-2">
+              <div className="mb-2 flex max-h-56 flex-wrap gap-2 overflow-y-auto">
                 {attachments.map((att, idx) => (
-                  <div key={idx} className="relative group inline-flex items-center gap-2 rounded-lg border border-border bg-card px-2 py-1.5 text-xs">
-                    {att.kind === 'document' ? <FileText className="h-3.5 w-3.5 text-primary" /> : <ImageIcon className="h-3.5 w-3.5 text-primary" />}
-                    <span className="truncate max-w-[120px]">{att.filename}</span>
-                    <button
-                      onClick={() => removeAttachment(idx)}
-                      className="h-4 w-4 rounded-full hover:bg-destructive/20 hover:text-destructive flex items-center justify-center"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </div>
+                  <AttachmentPreview key={idx} attachment={att} onRemove={() => removeAttachment(idx)} />
                 ))}
               </div>
             )}
